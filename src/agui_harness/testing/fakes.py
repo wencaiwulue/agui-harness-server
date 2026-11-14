@@ -9,6 +9,10 @@ class FakeKubernetesClient:
         self.created_secrets = []
         self.deleted_pods = []
         self.deleted_secrets = []
+        self.fail_pod_delete = False
+        self.fail_secret_delete = False
+        self.fail_pod_delete_code = None  # "404" or other
+        self.fail_secret_delete_code = None  # "404" or other
 
     def create_namespaced_pod(self, namespace, body):
         self.created_pods.append(body)
@@ -20,10 +24,18 @@ class FakeKubernetesClient:
 
     def delete_namespaced_pod(self, name, namespace):
         self.deleted_pods.append((name, namespace))
+        if self.fail_pod_delete:
+            if self.fail_pod_delete_code == "404":
+                raise Exception("NotFound: pod not found")
+            raise Exception("InternalError: pod deletion failed")
         return None
 
     def delete_namespaced_secret(self, name, namespace):
         self.deleted_secrets.append((name, namespace))
+        if self.fail_secret_delete:
+            if self.fail_secret_delete_code == "404":
+                raise Exception("NotFound: secret not found")
+            raise Exception("InternalError: secret deletion failed")
         return None
 
 

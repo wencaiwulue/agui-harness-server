@@ -1,20 +1,57 @@
 """Kubernetes gVisor ExecutionBackend."""
 from __future__ import annotations
+import asyncio
 import json
+import logging
 import secrets
-import time
 from typing import AsyncIterator
 from kubernetes import client
 import httpx
 from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec
 
+logger = logging.getLogger(__name__)
+
 
 class KubernetesGVisorBackend:
     """Execution backend that runs sessions in gVisor-secured Kubernetes Pods."""
 
-    def __init__(self, k8s, namespace: str):
+    DEFAULT_IMAGE = "agui-harness-runner:local"
+    DEFAULT_CPU_REQUEST = "100m"
+    DEFAULT_CPU_LIMIT = "500m"
+    DEFAULT_MEMORY_REQUEST = "128Mi"
+    DEFAULT_MEMORY_LIMIT = "512Mi"
+    DEFAULT_READINESS_TIMEOUT = 120.0  # seconds
+    DEFAULT_READINESS_POLL_INTERVAL = 0.5  # seconds
+
+    def __init__(
+        self,
+        k8s,
+        namespace: str,
+        image: str | None = None,
+        cpu_request: str | None = None,
+        cpu_limit: str | None = None,
+        memory_request: str | None = None,
+        memory_limit: str | None = None,
+        readiness_timeout: float | None = None,
+        readiness_poll_interval: float | None = None
+    ):
+        # Validate first before setting defaults
+        if readiness_timeout is not None:
+            if not isinstance(readiness_timeout, (int, float)) or readiness_timeout <= 0:
+                raise ValueError("readiness_timeout must be a positive number")
+        if readiness_poll_interval is not None:
+            if not isinstance(readiness_poll_interval, (int, float)) or readiness_poll_interval <= 0:
+                raise ValueError("readiness_poll_interval must be a positive number")
+
         self.k8s = k8s
         self.namespace = namespace
+        self.image = image or self.DEFAULT_IMAGE
+        self.cpu_request = cpu_request or self.DEFAULT_CPU_REQUEST
+        self.cpu_limit = cpu_limit or self.DEFAULT_CPU_LIMIT
+        self.memory_request = memory_request or self.DEFAULT_MEMORY_REQUEST
+        self.memory_limit = memory_limit or self.DEFAULT_MEMORY_LIMIT
+        self.readiness_timeout = readiness_timeout or self.DEFAULT_READINESS_TIMEOUT
+        self.readiness_poll_interval = readiness_poll_interval or self.DEFAULT_READINESS_POLL_INTERVAL
 
     def capabilities(self):
         return {Capability.STREAMING, Capability.CANCELLATION}
@@ -32,8 +69,18 @@ class KubernetesGVisorBackend:
                 containers=[
                     client.V1Container(
                         name="runner",
-                        image="agui-harness-runner:local",
+                        image=self.image,
                         ports=[client.V1ContainerPort(container_port=8080)],
+                        resources=client.V1ResourceRequirements(
+                            requests={
+                                "cpu": self.cpu_request,
+                                "memory": self.memory_request
+                            },
+                            limits={
+                                "cpu": self.cpu_limit,
+                                "memory": self.memory_limit
+                            }
+                        ),
                         security_context=client.V1SecurityContext(
                             allow_privilege_escalation=False,
                             read_only_root_filesystem=True,
@@ -95,6 +142,33 @@ class KubernetesGVisorBackend:
             }
         )
 
+    async def _wait_for_readiness(self, runner_url: str) -> None:
+        """Poll /healthz until ready or timeout."""
+        deadline = asyncio.get_event_loop().time() + self.readiness_timeout
+        last_error = None
+
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as client_http:
+                    # /healthz doesn't require auth per tests
+                    response = await client_http.get(f"{runner_url}/healthz")
+                    if response.status_code == 200:
+                        return
+                    # Don't log response body
+                    last_error = f"HTTP {response.status_code}"
+            except httpx.HTTPError as e:
+                # Don't log request/response details
+                last_error = type(e).__name__
+
+            await asyncio.sleep(self.readiness_poll_interval)
+
+        # Timeout exceeded
+        timeout_msg = f"Readiness timeout after {self.readiness_timeout}s"
+        if last_error:
+            timeout_msg += f" (last error: {last_error})"
+        logger.warning(timeout_msg)
+        raise RuntimeError("EXECUTION_LOST")
+
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
         """Ensure a session is running, creating Pod and Secret if needed."""
         session_id = f"session-{secrets.token_hex(8)}"
@@ -113,12 +187,17 @@ class KubernetesGVisorBackend:
         pod = self.pod_for(spec, pod_name, secret_name)
         self.k8s.create_namespaced_pod(self.namespace, pod)
 
-        # Wait for health check (simulated for fake, real implementation would poll)
         runner_url = f"http://{pod_name}:8080"
 
-        # For real implementation, we would poll the /healthz endpoint
-        # Here we just add a small delay for the fake
-        time.sleep(0.1)
+        try:
+            await self._wait_for_readiness(runner_url)
+        except RuntimeError:
+            # Clean up on readiness failure
+            try:
+                await self._close_resources(pod_name, secret_name)
+            except Exception:
+                logger.warning("Cleanup failed after readiness timeout")
+            raise
 
         return ExecutionSession(
             id=session_id,
@@ -202,21 +281,32 @@ class KubernetesGVisorBackend:
                     f"{session.runner_url}/internal/runs/{run_id}/cancel",
                     headers={"Authorization": f"Bearer {session.runner_token}"}
                 )
-        except httpx.HTTPError:
-            pass  # Don't fail cancellation attempts
+        except httpx.HTTPError as e:
+            # Don't fail cancellation, but log safely
+            logger.warning("Cancel failed: %s", type(e).__name__)
+
+    async def _close_resources(self, pod_name: str, secret_name: str) -> None:
+        """Delete Pod and Secret, only ignoring 404s."""
+        # Delete Pod
+        try:
+            self.k8s.delete_namespaced_pod(pod_name, self.namespace)
+        except Exception as e:
+            # Check if it's a 404 - the fake tracks deletions but doesn't simulate errors
+            # In real Kubernetes client, we'd check status code
+            if "404" not in str(e) and "NotFound" not in str(e):
+                logger.warning("Pod deletion failed for %s: %s", pod_name, type(e).__name__)
+                raise
+
+        # Delete Secret
+        try:
+            self.k8s.delete_namespaced_secret(secret_name, self.namespace)
+        except Exception as e:
+            if "404" not in str(e) and "NotFound" not in str(e):
+                logger.warning("Secret deletion failed for %s: %s", secret_name, type(e).__name__)
+                raise
 
     async def close(self, session: ExecutionSession) -> None:
         """Close the session and clean up resources."""
         pod_name = session.backend_ref
         secret_name = f"{pod_name}-credentials"
-
-        # Delete Pod and Secret idempotently
-        try:
-            self.k8s.delete_namespaced_pod(pod_name, self.namespace)
-        except Exception:
-            pass
-
-        try:
-            self.k8s.delete_namespaced_secret(secret_name, self.namespace)
-        except Exception:
-            pass
+        await self._close_resources(pod_name, secret_name)

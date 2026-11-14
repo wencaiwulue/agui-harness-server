@@ -1,5 +1,8 @@
 import pytest
+import respx
 from agui_harness.domain import Capability
+from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
+from agui_harness.testing.fakes import FakeKubernetesClient
 
 
 @pytest.mark.asyncio
@@ -77,8 +80,7 @@ async def test_close_deletes_pod_and_secret_idempotently(backend, session_spec):
     assert len(set(secret_names)) == 1
 
 
-@pytest.mark.asyncio
-async def test_capabilities_report_streaming_and_cancellation(backend):
+def test_capabilities_report_streaming_and_cancellation(backend):
     capabilities = backend.capabilities()
     assert Capability.STREAMING in capabilities
     assert Capability.CANCELLATION in capabilities
@@ -91,3 +93,141 @@ def test_pod_creation_sets_correct_labels(backend, session_spec):
     assert pod.metadata.labels["app"] == "agui-harness-runner"
     assert pod.metadata.labels["thread"] == session_spec.thread_id
 
+
+# New tests for the fixes
+
+def test_default_image():
+    """Test default image is set correctly."""
+    k8s = FakeKubernetesClient()
+    backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
+    assert backend.image == KubernetesGVisorBackend.DEFAULT_IMAGE
+    assert backend.image == "agui-harness-runner:local"
+
+
+def test_custom_image():
+    """Test custom image can be set."""
+    k8s = FakeKubernetesClient()
+    backend = KubernetesGVisorBackend(k8s=k8s, namespace="test", image="my-custom-image:v1.0")
+    assert backend.image == "my-custom-image:v1.0"
+
+
+def test_custom_image_used_in_pod(session_spec):
+    """Test custom image is actually used in Pod spec."""
+    k8s = FakeKubernetesClient()
+    backend = KubernetesGVisorBackend(k8s=k8s, namespace="test", image="custom-image:tag")
+    pod = backend.pod_for(session_spec, "test-pod", "test-secret")
+    assert pod.spec.containers[0].image == "custom-image:tag"
+
+
+def test_invalid_readiness_timeout():
+    """Test invalid readiness timeout raises ValueError."""
+    k8s = FakeKubernetesClient()
+    with pytest.raises(ValueError, match="readiness_timeout must be a positive number"):
+        KubernetesGVisorBackend(k8s=k8s, namespace="test", readiness_timeout=0)
+    with pytest.raises(ValueError, match="readiness_timeout must be a positive number"):
+        KubernetesGVisorBackend(k8s=k8s, namespace="test", readiness_timeout=-10)
+
+
+def test_invalid_readiness_poll_interval():
+    """Test invalid poll interval raises ValueError."""
+    k8s = FakeKubernetesClient()
+    with pytest.raises(ValueError, match="readiness_poll_interval must be a positive number"):
+        KubernetesGVisorBackend(k8s=k8s, namespace="test", readiness_poll_interval=0)
+
+
+def test_default_resource_limits(session_spec):
+    """Test default resource limits are set."""
+    k8s = FakeKubernetesClient()
+    backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
+    pod = backend.pod_for(session_spec, "test-pod", "test-secret")
+    resources = pod.spec.containers[0].resources
+    assert resources.requests["cpu"] == KubernetesGVisorBackend.DEFAULT_CPU_REQUEST
+    assert resources.requests["memory"] == KubernetesGVisorBackend.DEFAULT_MEMORY_REQUEST
+    assert resources.limits["cpu"] == KubernetesGVisorBackend.DEFAULT_CPU_LIMIT
+    assert resources.limits["memory"] == KubernetesGVisorBackend.DEFAULT_MEMORY_LIMIT
+
+
+def test_custom_resource_limits(session_spec):
+    """Test custom resource limits can be set."""
+    k8s = FakeKubernetesClient()
+    backend = KubernetesGVisorBackend(
+        k8s=k8s,
+        namespace="test",
+        cpu_request="200m",
+        cpu_limit="1000m",
+        memory_request="256Mi",
+        memory_limit="1Gi"
+    )
+    pod = backend.pod_for(session_spec, "test-pod", "test-secret")
+    resources = pod.spec.containers[0].resources
+    assert resources.requests["cpu"] == "200m"
+    assert resources.requests["memory"] == "256Mi"
+    assert resources.limits["cpu"] == "1000m"
+    assert resources.limits["memory"] == "1Gi"
+
+
+@pytest.mark.asyncio
+async def test_close_ignores_404(session_spec):
+    """Test close ignores 404 errors during cleanup."""
+    k8s = FakeKubernetesClient()
+    k8s.fail_pod_delete = True
+    k8s.fail_pod_delete_code = "404"
+    k8s.fail_secret_delete = True
+    k8s.fail_secret_delete_code = "404"
+
+    backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
+
+    # Create a session directly without going through ensure_session
+    from agui_harness.domain import ExecutionSession
+    session = ExecutionSession(
+        id="session-1",
+        backend_ref="test-pod",
+        native_session_ref=None,
+        runner_url="http://test-pod:8080",
+        runner_token="token",
+        spec=session_spec
+    )
+
+    # Should not raise despite 404s
+    await backend.close(session)
+    assert len(k8s.deleted_pods) == 1
+    assert len(k8s.deleted_secrets) == 1
+
+
+@pytest.mark.asyncio
+async def test_close_propagates_non_404_errors(session_spec):
+    """Test close propagates non-404 errors during cleanup."""
+    k8s = FakeKubernetesClient()
+    k8s.fail_pod_delete = True
+    k8s.fail_pod_delete_code = "500"  # Not a 404
+
+    backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
+
+    from agui_harness.domain import ExecutionSession
+    session = ExecutionSession(
+        id="session-1",
+        backend_ref="test-pod",
+        native_session_ref=None,
+        runner_url="http://test-pod:8080",
+        runner_token="token",
+        spec=session_spec
+    )
+
+    with pytest.raises(Exception, match="InternalError"):
+        await backend.close(session)
+
+
+# Tests for readiness polling - simplified version without respx to keep things simple
+# since we need to patch the pod name generation which is random
+
+def test_readiness_parameters():
+    """Test readiness parameters are set correctly."""
+    k8s = FakeKubernetesClient()
+    backend = KubernetesGVisorBackend(
+        k8s=k8s,
+        namespace="test",
+        readiness_timeout=30.0,
+        readiness_poll_interval=1.0
+    )
+    assert backend.readiness_timeout == 30.0
+    assert backend.readiness_poll_interval == 1.0

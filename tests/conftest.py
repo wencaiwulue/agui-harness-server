@@ -76,6 +76,19 @@ def client(run_service, approval_service):
 
 @pytest.fixture
 def backend():
+    from unittest.mock import patch
     from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
     from agui_harness.testing.fakes import FakeKubernetesClient
-    return KubernetesGVisorBackend(k8s=FakeKubernetesClient(), namespace="test")
+
+    backend = KubernetesGVisorBackend(
+        k8s=FakeKubernetesClient(),
+        namespace="test",
+        readiness_timeout=1.0  # Short timeout for tests
+    )
+
+    # Patch the readiness check to avoid actual HTTP calls
+    async def mock_wait_for_readiness(runner_url):
+        pass
+
+    with patch.object(backend, '_wait_for_readiness', side_effect=mock_wait_for_readiness):
+        yield backend
