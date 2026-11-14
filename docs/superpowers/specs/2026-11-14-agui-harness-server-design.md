@@ -3,7 +3,7 @@
 - 日期：2026-11-14
 - 项目：`agui-harness-server`
 - 状态：已评审设计
-- 首版实现：Python FastAPI、Kubernetes + gVisor、SQLite、LiteLLM
+- 首版实现：Python 3.11+、FastAPI、Kubernetes + gVisor、SQLite、LiteLLM
 
 ## 1. 问题与目标
 
@@ -16,7 +16,7 @@
 1. 使用 AG-UI over HTTP/SSE 提供统一接口，通过 `forwardedProps.engine` 选择 `claude_code` 或 `codex`。
 2. 服务端管理 thread、run、事件、审批和引擎原生会话；空闲会话在服务重启后仍可继续。
 3. 使用 AG-UI 标准 interrupt/resume 表达人工审批，支持允许、拒绝、取消、超时和幂等重放。
-4. 使用 gVisor 隔离每个活跃 Run 的执行环境，使用 LiteLLM 隔离真实上游模型凭据。
+4. 使用 gVisor 隔离每个活跃执行链（一个 prompt 及其后续审批 resume），使用 LiteLLM 隔离真实上游模型凭据。
 5. 建立清晰的 Ports & Adapters 边界，使 Harness、执行后端、凭据代理、存储和工作区实现可以独立替换。
 6. SSE 断线不中断执行，重连后能够按事件序号重放并继续。
 
@@ -136,7 +136,7 @@ token 只保存在执行链内存和 Pod 注入配置中，不写 SQLite、事�
 
 ### 4.5 WorkspaceProvider
 
-把 `(user_id, workspace)` 映射为经过授权的存储引用和挂载描述。首版使用每用户 PVC，包含：
+把 `(user_id, workspace)` 映射为经过授权的存储引用和挂载描述。首版使用每用户 PVC。首次使用的 `default` workspace 由控制面按当前用户自动解析并创建；其他命名 workspace 必须由管理员预先注册。PVC 包含：
 
 - `workspaces/<name>`：用户项目。
 - `.harness/home`：该用户的引擎原生会话状态。
@@ -180,7 +180,7 @@ ExecutionBackend 与 Runner 之间只传：
 - `engine` 仅接受 `claude_code`、`codex`；新 thread 必填。已有 thread 可省略，若提供必须一致。
 - `workspace` 默认 `default`，只能引用当前用户的工作区。
 - `model` 可选，必须在服务端配置的该引擎允许列表内。
-- `user_id` 只从认证网关注入的 Header 获取，不信任请求体中的用户字段。
+- `user_id` 只从认证网关注入的 `X-User-ID` 获取，不信任请求体中的用户字段；Header 名称可通过服务端配置更改。
 - 同一 thread 同时最多一个活跃 Run。不同 thread 可并行，受用户和全局配额限制。
 
 ### 5.2 SSE 与幂等
@@ -301,7 +301,7 @@ open → resolved | cancelled | expired | invalidated
 
 1. API 只接受来自认证网关的内网流量；网关剥离外部伪造身份头。
 2. 所有 thread、event、workspace、approval 和 backend_ref 查询都带 user_id 授权条件。
-3. gVisor RuntimeClass 名称可配置；Pod 禁止 ServiceAccount Token、只读 rootfs、drop capabilities、启用 seccomp，并限制 CPU、内存、进程数和 Run 时长。
+3. gVisor RuntimeClass 名称可配置；Pod 禁止 ServiceAccount Token、只读 rootfs、仅用户 PVC 挂载可写、drop capabilities、启用 seccomp，并限制 CPU、内存、进程数和 Run 时长。
 4. NetworkPolicy 默认拒绝，仅允许控制面、LiteLLM 和显式配置的依赖目的地。
 5. 真实上游 Key 仅在 LiteLLM；Virtual Key 限模型、限额度、限时，执行链结束即吊销。
 6. 请求不能扩大工具、网络、挂载或模型权限。
@@ -318,7 +318,7 @@ open → resolved | cancelled | expired | invalidated
 | 单用户活跃 Run | 2 |
 | 默认 workspace | `default` |
 
-以上均可通过服务端配置调整。引擎地址、模型允许列表、Kubernetes RuntimeClass、PVC、LiteLLM 和资源配额也均为配置项。
+以上均可通过服务端配置调整。Run 最长时间只计算实际执行时间，approval 等待由独立 TTL 控制。引擎地址、模型允许列表、Kubernetes RuntimeClass、PVC、LiteLLM 和资源配额也均为配置项。
 
 ## 12. 测试策略
 
