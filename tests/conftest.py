@@ -63,6 +63,12 @@ def approval_service(run_service, store, fake_execution, fake_credentials):
 
 
 @pytest.fixture
+def broker():
+    from agui_harness.credentials.litellm import LiteLLMCredentialBroker
+    return LiteLLMCredentialBroker("http://litellm:4000", "master-secret")
+
+
+@pytest.fixture
 def client(run_service, approval_service):
     from agui_harness.api.app import create_app
     return TestClient(create_app(runs=run_service, approvals=approval_service))
