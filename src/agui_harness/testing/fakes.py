@@ -1,6 +1,32 @@
 from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec, CredentialLease
 
 
+class FakeKubernetesClient:
+    """Fake Kubernetes client for testing."""
+
+    def __init__(self):
+        self.created_pods = []
+        self.created_secrets = []
+        self.deleted_pods = []
+        self.deleted_secrets = []
+
+    def create_namespaced_pod(self, namespace, body):
+        self.created_pods.append(body)
+        return body
+
+    def create_namespaced_secret(self, namespace, body):
+        self.created_secrets.append(body)
+        return body
+
+    def delete_namespaced_pod(self, name, namespace):
+        self.deleted_pods.append((name, namespace))
+        return None
+
+    def delete_namespaced_secret(self, name, namespace):
+        self.deleted_secrets.append((name, namespace))
+        return None
+
+
 class FakeExecutionBackend:
     def __init__(self, events=None, resume_events=None, raise_exception=None):
         self.events = events or [EngineEvent("text_delta", {"text": "hello"}), EngineEvent("completed")]

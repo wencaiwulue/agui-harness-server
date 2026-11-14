@@ -72,3 +72,10 @@ def broker():
 def client(run_service, approval_service):
     from agui_harness.api.app import create_app
     return TestClient(create_app(runs=run_service, approvals=approval_service))
+
+
+@pytest.fixture
+def backend():
+    from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
+    from agui_harness.testing.fakes import FakeKubernetesClient
+    return KubernetesGVisorBackend(k8s=FakeKubernetesClient(), namespace="test")
