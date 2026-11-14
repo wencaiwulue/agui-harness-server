@@ -199,7 +199,7 @@ async def test_lease_preservation_and_revocation(tmp_path):
     await store.create_lease("lease-3", "ref-3", "https://api3.example.com", expires2)
 
     active = await store.active_leases()
-    assert set(active) == {"lease-1", "lease-2", "lease-3"}
+    assert {lease.provider_ref for lease in active} == {"lease-1", "lease-2", "lease-3"}
 
     with pytest.raises(HarnessError) as error:
         await store.revoke_lease("nonexistent")
@@ -208,7 +208,7 @@ async def test_lease_preservation_and_revocation(tmp_path):
     await store.revoke_lease("lease-2")
 
     active = await store.active_leases()
-    assert set(active) == {"lease-1", "lease-3"}
+    assert {lease.provider_ref for lease in active} == {"lease-1", "lease-3"}
 
     await store.revoke_lease("lease-1")
     await store.revoke_lease("lease-3")

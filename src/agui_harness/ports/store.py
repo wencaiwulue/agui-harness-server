@@ -180,6 +180,16 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
+    async def active_execution_sessions_for_thread(self, thread_id: str) -> list[ExecutionSession]:
+        """Get active execution sessions for a specific thread."""
+        pass
+
+    @abstractmethod
+    async def active_leases_for_thread(self, thread_id: str) -> list[CredentialLease]:
+        """Get active leases for a specific thread (best-effort association)."""
+        pass
+
+    @abstractmethod
     async def update_native_session_ref(self, session_id: str, native_session_ref: str) -> None:
         """Update the native session reference for an execution session."""
         pass

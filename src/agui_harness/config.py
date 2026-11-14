@@ -17,3 +17,4 @@ class Settings(BaseSettings):
     engine_models: dict[str, list[str]] = {"claude_code": [], "codex": []}
     pvc_prefix: str = "ah"
     named_workspaces: dict[str, str] | None = None
+    execution_deadline_check_interval_seconds: int = 60

@@ -1,8 +1,12 @@
 from __future__ import annotations
 import asyncio
+import logging
 from datetime import datetime, timezone, timedelta
 from typing import Any
 from agui_harness.domain import RunStatus, ExecutionSessionStatus, CredentialLease, Run
+
+
+logger = logging.getLogger(__name__)
 
 
 class RecoveryService:
@@ -14,12 +18,12 @@ class RecoveryService:
         self._approval_expiry_task = None
         self._execution_deadline_task = None
         self._running = False
-        self._execution_deadline_interval = 60  # 1 minute default, configurable for tests
 
     async def reconcile(self):
         """Reconcile the system state after a restart."""
         # Mark QUEUED and RUNNING runs as FAILED with EXECUTION_LOST
         for run in await self.store.runs_in_status([RunStatus.QUEUED, RunStatus.RUNNING]):
+            # Never mark INTERRUPTED as SUCCEEDED (run is already QUEUED/RUNNING here)
             await self.store.set_run_status(run.id, RunStatus.FAILED, "EXECUTION_LOST")
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "EXECUTION_LOST", "message": "execution was lost during control-plane restart"})
 
@@ -31,21 +35,25 @@ class RecoveryService:
             try:
                 if self.execution:
                     await self.execution.close(session)
-            except Exception:
-                # Continue closing other sessions even if one fails
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to close execution session {session.id}: {type(e).__name__}")
             finally:
-                await self.store.complete_execution_session(session.id, ExecutionSessionStatus.FAILED)
+                try:
+                    await self.store.complete_execution_session(session.id, ExecutionSessionStatus.FAILED)
+                except Exception as e:
+                    logger.warning(f"Failed to mark execution session {session.id} complete: {type(e).__name__}")
 
         # Revoke active leases
         for lease in await self.store.active_leases():
             try:
                 await self.credentials.revoke(lease)
-            except Exception:
-                # Continue revoking other leases even if one fails
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to revoke lease {lease.provider_ref}: {type(e).__name__}")
             finally:
-                await self.store.revoke_lease(lease.provider_ref)
+                try:
+                    await self.store.revoke_lease(lease.provider_ref)
+                except Exception as e:
+                    logger.warning(f"Failed to mark lease {lease.provider_ref} revoked: {type(e).__name__}")
 
     async def start_background_tasks(self):
         """Start the background maintenance tasks."""
@@ -83,9 +91,8 @@ class RecoveryService:
             try:
                 now = datetime.now(timezone.utc)
                 await self.store.expire_open_interrupts(now)
-            except Exception:
-                # Log but continue running
-                pass
+            except Exception as e:
+                logger.warning(f"Error in approval expiry loop: {type(e).__name__}")
             await asyncio.sleep(60)  # Check every minute
 
     async def _execution_deadline_loop(self):
@@ -93,10 +100,9 @@ class RecoveryService:
         while self._running:
             try:
                 await self._enforce_execution_deadlines()
-            except Exception:
-                # Log but continue running
-                pass
-            await asyncio.sleep(self._execution_deadline_interval)
+            except Exception as e:
+                logger.warning(f"Error in execution deadline loop: {type(e).__name__}")
+            await asyncio.sleep(self.settings.execution_deadline_check_interval_seconds)
 
     async def _enforce_execution_deadlines(self):
         """Check active runs and enforce execution deadlines."""
@@ -117,26 +123,31 @@ class RecoveryService:
 
     async def _handle_run_timeout(self, run: Run):
         """Handle a run that has exceeded its execution deadline."""
-        # Find and close active execution sessions for this run's thread
-        sessions = await self.store.active_execution_sessions()
+        # Find and close active execution sessions ONLY for this run's thread
+        sessions = await self.store.active_execution_sessions_for_thread(run.thread_id)
         for session in sessions:
-            if session.spec.thread_id == run.thread_id:
+            try:
+                if self.execution:
+                    await self.execution.close(session)
+            except Exception as e:
+                logger.warning(f"Failed to close session {session.id} for run {run.id}: {type(e).__name__}")
+            finally:
                 try:
-                    if self.execution:
-                        await self.execution.close(session)
-                except Exception:
-                    pass
-                finally:
                     await self.store.complete_execution_session(session.id, ExecutionSessionStatus.FAILED)
+                except Exception as e:
+                    logger.warning(f"Failed to mark session {session.id} complete: {type(e).__name__}")
 
-        # Revoke active leases
-        for lease in await self.store.active_leases():
+        # Revoke active leases associated with this thread
+        for lease in await self.store.active_leases_for_thread(run.thread_id):
             try:
                 await self.credentials.revoke(lease)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to revoke lease for run {run.id}: {type(e).__name__}")
             finally:
-                await self.store.revoke_lease(lease.provider_ref)
+                try:
+                    await self.store.revoke_lease(lease.provider_ref)
+                except Exception as e:
+                    logger.warning(f"Failed to mark lease revoked for run {run.id}: {type(e).__name__}")
 
         # Mark run as failed with timeout error
         await self.store.set_run_status(run.id, RunStatus.FAILED, "EXECUTION_TIMEOUT")

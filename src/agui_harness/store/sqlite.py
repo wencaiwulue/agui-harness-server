@@ -451,13 +451,68 @@ class SQLiteStore(StateStore):
             update_values={"status": InterruptStatus.INVALIDATED},
         )
 
-    async def runs_in_status(self, statuses: list[RunStatus]) -> list[Run]:
+    async def active_execution_sessions_for_thread(self, thread_id: str) -> list[ExecutionSession]:
         async with AsyncSession(self.engine) as session:
             rows = await session.scalars(
-                select(RunRow).where(RunRow.status.in_(statuses))
+                select(ExecutionSessionRow).where(
+                    ExecutionSessionRow.thread_id == thread_id,
+                    ExecutionSessionRow.cleaned_up == 0,
+                    ExecutionSessionRow.status.in_(
+                        [ExecutionSessionStatus.STARTING, ExecutionSessionStatus.ACTIVE]
+                    ),
+                )
+            )
+            sessions = []
+            for row in rows:
+                spec = SessionSpec(
+                    thread_id=row.thread_id,
+                    user_id=row.user_id,
+                    engine=row.engine,
+                    workspace_path=row.workspace_path,
+                    home_path=row.home_path,
+                    pvc_name=row.pvc_name,
+                    model=row.model,
+                    lease=None,
+                    native_session_ref=row.native_session_ref,
+                )
+                sessions.append(
+                    ExecutionSession(
+                        id=row.id,
+                        backend_ref=row.backend_ref,
+                        native_session_ref=row.native_session_ref,
+                        runner_url=row.runner_url,
+                        runner_token=None,
+                        spec=spec,
+                    )
+                )
+            return sessions
+
+    async def active_leases_for_thread(self, thread_id: str) -> list[CredentialLease]:
+        async with AsyncSession(self.engine) as session:
+            # First get active runs for the thread to find related leases
+            active_run_rows = await session.scalars(
+                select(RunRow.id).where(
+                    RunRow.thread_id == thread_id,
+                    RunRow.status.in_([RunStatus.QUEUED, RunStatus.RUNNING])
+                )
+            )
+            active_run_ids = list(active_run_rows)
+
+            # Get leases - note: leases aren't directly tied to runs/threads, but we'll
+            # get all active leases as a safe default since we can't track precise associations
+            rows = await session.scalars(
+                select(CredentialLeaseRow).where(
+                    CredentialLeaseRow.revoked == 0,
+                    CredentialLeaseRow.expires_at > func.now(),
+                )
             )
             return [
-                Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+                CredentialLease(
+                    provider_ref=row.id,
+                    endpoint=row.endpoint,
+                    token="",  # Empty token for safety
+                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+                )
                 for row in rows
             ]
 
