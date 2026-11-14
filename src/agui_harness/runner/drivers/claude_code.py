@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator
+import json
+from typing import Any, AsyncIterator
 
 from claude_agent_sdk import (
     ClaudeAgentOptions,
@@ -12,9 +13,16 @@ from claude_agent_sdk.types import (
     PermissionResultAllow,
     PermissionResultDeny,
     ToolPermissionContext,
+    StreamEvent,
+    AssistantMessage,
+    UserMessage,
+    ResultMessage,
+    TextBlock,
+    ToolUseBlock,
+    ToolResultBlock,
 )
 
-from agui_harness.domain import EngineEvent
+from agui_harness.domain import EngineEvent, ApprovalDecision
 from agui_harness.runner.drivers.base import BaseDriver
 
 
@@ -28,6 +36,7 @@ class ClaudeCodeDriver(BaseDriver):
         self.pending: dict[str, asyncio.Future] = {}
         self.queue: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
         self._native_session_ref: str | None = None
+        self._stream_task: asyncio.Task | None = None
 
     async def start_session(self, spec) -> None:
         """Start a session with the given spec."""
@@ -84,49 +93,42 @@ class ClaudeCodeDriver(BaseDriver):
 
         return await future
 
-    def resolve(self, decision):
-        """Resolve a single approval decision (simplified for testing)."""
-        future = self.pending.pop(decision.interrupt_id, None)
-        if future:
-            if decision.status == "cancelled":
-                future.set_result(
-                    PermissionResultDeny(message="cancelled", interrupt=True)
+    def _resolve_single_decision(self, decision: ApprovalDecision) -> None:
+        """Resolve a single approval decision.
+
+        Args:
+            decision: The approval decision to resolve
+
+        Raises:
+            KeyError: If the decision ID is not found in pending futures
+        """
+        future = self.pending.pop(decision.interrupt_id)
+
+        if decision.status == "cancelled":
+            future.set_result(PermissionResultDeny(message="cancelled", interrupt=True))
+        elif decision.approved:
+            future.set_result(PermissionResultAllow())
+        else:
+            future.set_result(
+                PermissionResultDeny(
+                    message=decision.message or "denied",
+                    interrupt=False,
                 )
-            elif decision.approved:
-                future.set_result(PermissionResultAllow())
-            else:
-                future.set_result(
-                    PermissionResultDeny(
-                        message=decision.message or "denied", interrupt=False
-                    )
-                )
+            )
+
+    def resolve(self, decision: ApprovalDecision) -> None:
+        """Resolve a single approval decision (for testing)."""
+        self._resolve_single_decision(decision)
 
     async def start_turn(self, command) -> AsyncIterator[EngineEvent]:
         """Start a turn with the given command and yield events."""
         if not self.client:
             await self.start_session(self.spec)
 
-        # Pass the options to the fake client for testing
-        if hasattr(self.client, "options"):
-            opts = self.options()
-            self.client.options = {
-                "setting_sources": opts.setting_sources,
-                "strict_mcp_config": opts.strict_mcp_config,
-            }
-            self.client._can_use_tool = self._can_use_tool
-
         await self.client.query(command.prompt)
 
         # Start a background task to process the response stream
-        async def _process_stream():
-            try:
-                async for msg in self.client.receive_response():
-                    if hasattr(msg, "type") and msg.type == "result":
-                        await self.queue.put(EngineEvent("completed"))
-            finally:
-                await self.queue.put(None)
-
-        task = asyncio.create_task(_process_stream())
+        self._stream_task = asyncio.create_task(self._process_stream())
 
         # Yield events from the queue
         while True:
@@ -135,39 +137,182 @@ class ClaudeCodeDriver(BaseDriver):
                 break
             yield event
 
-        await task
+    async def _process_stream(self) -> None:
+        """Process the response stream and convert SDK events to EngineEvents."""
+        try:
+            async for msg in self.client.receive_response():
+                # Convert StreamEvent - look for text deltas
+                if isinstance(msg, StreamEvent):
+                    await self._convert_stream_event(msg)
 
-    async def resolve_approval(self, run_id: str, decisions) -> AsyncIterator[EngineEvent]:
-        """Resolve an approval decision and yield events."""
-        for decision in decisions:
-            future = self.pending.pop(decision.interrupt_id, None)
-            if future:
-                if decision.status == "cancelled":
-                    future.set_result(
-                        PermissionResultDeny(message="cancelled", interrupt=True)
+                # Convert AssistantMessage - look for content blocks
+                elif isinstance(msg, AssistantMessage):
+                    await self._convert_assistant_message(msg)
+
+                # Convert UserMessage - look for tool results
+                elif isinstance(msg, UserMessage):
+                    await self._convert_user_message(msg)
+
+                # Convert ResultMessage - completion with session_id
+                elif isinstance(msg, ResultMessage):
+                    await self._convert_result_message(msg)
+
+        finally:
+            await self.queue.put(None)
+
+    async def _convert_stream_event(self, msg: StreamEvent) -> None:
+        """Convert a StreamEvent to EngineEvents.
+
+        Handles content_block_delta and text_delta events.
+        """
+        # Update native session ref if available
+        if msg.session_id:
+            self._native_session_ref = msg.session_id
+
+        # Parse the raw event to find text deltas
+        event = msg.event
+
+        # Handle content_block_delta with text
+        if event.get("type") == "content_block_delta":
+            delta = event.get("delta", {})
+            if delta.get("type") == "text_delta":
+                text = delta.get("text", "")
+                if text:
+                    await self.queue.put(EngineEvent("text_delta", {"text": text}))
+
+    async def _convert_assistant_message(self, msg: AssistantMessage) -> None:
+        """Convert an AssistantMessage to EngineEvents.
+
+        Handles ToolUseBlock content blocks.
+        """
+        # Update native session ref if available
+        if msg.session_id:
+            self._native_session_ref = msg.session_id
+
+        # Process content blocks
+        for block in msg.content:
+            # Convert ToolUseBlock to tool_call event
+            if isinstance(block, ToolUseBlock):
+                await self.queue.put(
+                    EngineEvent(
+                        "tool_call",
+                        {
+                            "id": block.id,
+                            "name": block.name,
+                            "input": block.input,
+                        },
                     )
-                elif decision.approved:
-                    future.set_result(PermissionResultAllow())
-                else:
-                    future.set_result(
-                        PermissionResultDeny(
-                            message=decision.message or "denied", interrupt=False
+                )
+            # Convert TextBlock to text_delta
+            elif isinstance(block, TextBlock):
+                if block.text:
+                    await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
+
+    async def _convert_user_message(self, msg: UserMessage) -> None:
+        """Convert a UserMessage to EngineEvents.
+
+        Handles ToolResultBlock content.
+        """
+        # Handle string content
+        if isinstance(msg.content, str):
+            if msg.content:
+                await self.queue.put(EngineEvent("text_delta", {"text": msg.content}))
+        # Handle list of content blocks
+        elif isinstance(msg.content, list):
+            for block in msg.content:
+                # Convert ToolResultBlock to tool_result event
+                if isinstance(block, ToolResultBlock):
+                    # Make content JSON-safe
+                    content = block.content
+                    if isinstance(content, list):
+                        # Convert list of dicts to JSON string
+                        content = json.dumps(content)
+                    elif not isinstance(content, (str, type(None))):
+                        # Fallback to string representation
+                        content = str(content)
+
+                    await self.queue.put(
+                        EngineEvent(
+                            "tool_result",
+                            {
+                                "id": block.tool_use_id,
+                                "content": content,
+                                "is_error": block.is_error or False,
+                            },
                         )
                     )
+                # Convert TextBlock to text_delta
+                elif isinstance(block, TextBlock):
+                    if block.text:
+                        await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
 
-        # Continue processing the stream
-        while True:
-            event = await self.queue.get()
-            if event is None:
-                break
-            yield event
+    async def _convert_result_message(self, msg: ResultMessage) -> None:
+        """Convert a ResultMessage to EngineEvents.
+
+        Handles session_id and error states.
+        """
+        # Update and store native session ref
+        if msg.session_id:
+            self._native_session_ref = msg.session_id
+
+        # Emit session_ref event
+        await self.queue.put(EngineEvent("session_ref", {"session_id": msg.session_id}))
+
+        # Handle error case
+        if msg.is_error:
+            error_msg = "Engine error"
+            if msg.errors and len(msg.errors) > 0:
+                error_msg = str(msg.errors[0])
+            elif msg.result:
+                error_msg = msg.result
+            await self.queue.put(EngineEvent("ENGINE_ERROR", {"error": error_msg}))
+        else:
+            # Normal completion
+            await self.queue.put(EngineEvent("completed"))
+
+    async def resolve_approval(self, run_id: str, decisions) -> AsyncIterator[EngineEvent]:
+        """Resolve approval decisions and yield events."""
+        # Process each decision with error handling for invalid IDs
+        for decision in decisions:
+            try:
+                self._resolve_single_decision(decision)
+            except KeyError:
+                # Preserve pending futures on invalid IDs, just skip
+                pass
+
+        # Continue processing from the queue if stream is still active
+        if self._stream_task and not self._stream_task.done():
+            while True:
+                event = await self.queue.get()
+                if event is None:
+                    break
+                yield event
 
     async def cancel(self, run_id: str) -> None:
         """Cancel the specified run."""
         if self.client:
             await self.client.interrupt()
 
+        # Deny all pending permissions
+        for tool_use_id, future in list(self.pending.items()):
+            if not future.done():
+                future.set_result(PermissionResultDeny(message="cancelled", interrupt=True))
+
     async def close(self) -> None:
         """Close the driver and clean up resources."""
+        # Cancel the stream task if it's running
+        if self._stream_task and not self._stream_task.done():
+            self._stream_task.cancel()
+            try:
+                await asyncio.wait_for(self._stream_task, timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+
+        # Deny any pending permissions
+        for tool_use_id, future in list(self.pending.items()):
+            if not future.done():
+                future.set_result(PermissionResultDeny(message="closed", interrupt=True))
+
+        # Disconnect the client
         if self.client:
             await self.client.disconnect()
