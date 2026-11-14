@@ -14,6 +14,7 @@ from agui_harness.domain import (
     CredentialLease,
     InterruptStatus,
     InterruptRecord,
+    ExecutionSessionStatus,
 )
 
 
@@ -97,8 +98,8 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
-    async def complete_execution_session(self, session_id: str) -> None:
-        """Mark execution session as cleaned up. Raises HarnessError(404) if not found."""
+    async def complete_execution_session(self, session_id: str, final_status: ExecutionSessionStatus) -> None:
+        """Mark execution session as cleaned up with final status. Raises HarnessError(404) if not found."""
         pass
 
     @abstractmethod

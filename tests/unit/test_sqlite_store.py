@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import pytest
-from agui_harness.domain import Engine, RunKind, RunStatus, CredentialLease
+from agui_harness.domain import Engine, RunKind, RunStatus, CredentialLease, ExecutionSessionStatus
 from agui_harness.errors import HarnessError
 from agui_harness.store.sqlite import SQLiteStore
 from agui_harness.store.models import Base, ExecutionSessionRow, CredentialLeaseRow
@@ -115,10 +115,10 @@ async def test_execution_session_lifecycle(tmp_path):
     assert session.spec.lease.token == "secret-token-123"
 
     with pytest.raises(HarnessError) as error:
-        await store.complete_execution_session("nonexistent")
+        await store.complete_execution_session("nonexistent", ExecutionSessionStatus.STOPPED)
     assert error.value.http_status == 404
 
-    await store.complete_execution_session("sess-1")
+    await store.complete_execution_session("sess-1", ExecutionSessionStatus.STOPPED)
 
     await store.close()
 

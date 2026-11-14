@@ -13,7 +13,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.dialects.sqlite import JSON
 
-from agui_harness.domain import Engine, RunKind, RunStatus, InterruptStatus
+from agui_harness.domain import Engine, RunKind, RunStatus, InterruptStatus, ExecutionSessionStatus
 
 Base = declarative_base()
 
@@ -84,6 +84,7 @@ class ExecutionSessionRow(Base):
     home_path = Column(String, nullable=False)
     pvc_name = Column(String, nullable=False)
     model = Column(String, nullable=True)
+    status = Column(Enum(ExecutionSessionStatus), nullable=False, default=ExecutionSessionStatus.ACTIVE)
     cleaned_up = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, nullable=False, server_default=func.now())
 

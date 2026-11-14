@@ -17,6 +17,7 @@ from agui_harness.domain import (
     CredentialLease,
     InterruptStatus,
     InterruptRecord,
+    ExecutionSessionStatus,
 )
 from agui_harness.errors import HarnessError
 from agui_harness.ports.store import StateStore
@@ -29,6 +30,21 @@ from agui_harness.store.models import (
     ExecutionSessionRow,
     CredentialLeaseRow,
 )
+
+
+def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
+    return InterruptRecord(
+        id=row.id,
+        thread_id=row.thread_id,
+        origin_run_id=row.origin_run_id,
+        tool_call_id=row.tool_call_id,
+        engine_ref=row.engine_ref,
+        request=row.request_json,
+        response=row.response_json,
+        status=row.status,
+        expires_at=row.expires_at.replace(tzinfo=timezone.utc),
+        resolution_run_id=row.resolution_run_id,
+    )
 
 
 class SQLiteStore(StateStore):
@@ -185,6 +201,7 @@ class SQLiteStore(StateStore):
                     home_path=home_path,
                     pvc_name=pvc_name,
                     model=model,
+                    status=ExecutionSessionStatus.ACTIVE,
                     cleaned_up=0,
                 )
                 session.add(row)
@@ -211,7 +228,12 @@ class SQLiteStore(StateStore):
     async def active_execution_sessions(self) -> list[ExecutionSession]:
         async with AsyncSession(self.engine) as session:
             rows = await session.scalars(
-                select(ExecutionSessionRow).where(ExecutionSessionRow.cleaned_up == 0)
+                select(ExecutionSessionRow).where(
+                    ExecutionSessionRow.cleaned_up == 0,
+                    ExecutionSessionRow.status.in_(
+                        [ExecutionSessionStatus.STARTING, ExecutionSessionStatus.ACTIVE]
+                    ),
+                )
             )
             sessions = []
             for row in rows:
@@ -238,12 +260,13 @@ class SQLiteStore(StateStore):
                 )
             return sessions
 
-    async def complete_execution_session(self, session_id: str) -> None:
+    async def complete_execution_session(self, session_id: str, final_status: ExecutionSessionStatus) -> None:
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = await session.get(ExecutionSessionRow, session_id)
                 if row is None:
                     raise HarnessError("NOT_FOUND", "Execution session not found", 404)
+                row.status = final_status
                 row.cleaned_up = 1
 
     async def create_lease(
@@ -303,19 +326,7 @@ class SQLiteStore(StateStore):
                     expires_at=expires_at,
                 )
                 session.add(row)
-                # Return with timezone-aware datetime
-                aware_expires_at = expires_at.replace(tzinfo=timezone.utc)
-                return InterruptRecord(
-                    id=row.id,
-                    thread_id=row.thread_id,
-                    origin_run_id=row.origin_run_id,
-                    tool_call_id=row.tool_call_id,
-                    engine_ref=row.engine_ref,
-                    request=row.request_json,
-                    response=row.response_json,
-                    status=row.status,
-                    expires_at=aware_expires_at,
-                )
+                return _interrupt_row_to_record(row)
 
     async def open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
         async with AsyncSession(self.engine) as session:
@@ -325,20 +336,7 @@ class SQLiteStore(StateStore):
                     InterruptRow.status == InterruptStatus.OPEN,
                 )
             )
-            return [
-                InterruptRecord(
-                    id=row.id,
-                    thread_id=row.thread_id,
-                    origin_run_id=row.origin_run_id,
-                    tool_call_id=row.tool_call_id,
-                    engine_ref=row.engine_ref,
-                    request=row.request_json,
-                    response=row.response_json,
-                    status=row.status,
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc),
-                )
-                for row in rows
-            ]
+            return [_interrupt_row_to_record(row) for row in rows]
 
     async def resolve_interrupt(
         self,
@@ -347,6 +345,12 @@ class SQLiteStore(StateStore):
         status: InterruptStatus,
         response: dict[str, Any] | None,
     ) -> None:
+        if status not in [InterruptStatus.RESOLVED, InterruptStatus.CANCELLED]:
+            raise HarnessError(
+                "INVALID_STATUS",
+                f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
+                409,
+            )
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 result = await session.execute(
@@ -357,90 +361,50 @@ class SQLiteStore(StateStore):
                 if result.rowcount != 1:
                     raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
 
-    async def expire_open_interrupts(self, now: datetime) -> list[InterruptRecord]:
+    async def _update_interrupts_with_predicate(
+        self,
+        select_predicate,
+        update_values,
+    ) -> list[InterruptRecord]:
+        """Helper for shared select-IDs -> conditional-update -> fetch pattern."""
         async with AsyncSession(self.engine) as session:
-            # Convert to naive datetime for SQLite comparison
-            naive_now = now.replace(tzinfo=None) if now.tzinfo else now
+            async with session.begin():
+                # First get the IDs
+                id_result = await session.execute(select(InterruptRow.id).where(*select_predicate))
+                ids = [row[0] for row in id_result]
 
-            # First get the IDs without loading objects into session
-            id_result = await session.execute(
-                select(InterruptRow.id).where(
-                    InterruptRow.status == InterruptStatus.OPEN,
-                    InterruptRow.expires_at <= naive_now,
+                if not ids:
+                    return []
+
+                # Update with the same predicate to prevent race conditions
+                await session.execute(
+                    update(InterruptRow)
+                    .where(*select_predicate, InterruptRow.id.in_(ids))
+                    .values(update_values)
+                    .execution_options(synchronize_session=False)
                 )
-            )
-            ids = [row[0] for row in id_result]
 
-            if not ids:
-                return []
+                # Fetch the updated records
+                result = await session.execute(select(InterruptRow).where(InterruptRow.id.in_(ids)))
+                rows = result.scalars().all()
 
-            # Update using core update without ORM objects
-            await session.execute(
-                update(InterruptRow)
-                .where(InterruptRow.id.in_(ids))
-                .values(status=InterruptStatus.EXPIRED)
-                .execution_options(synchronize_session=False)
-            )
-            await session.commit()
+                return [_interrupt_row_to_record(row) for row in rows]
 
-            # Now fetch the updated records
-            result = await session.execute(select(InterruptRow).where(InterruptRow.id.in_(ids)))
-            rows = result.scalars().all()
-
-            return [
-                InterruptRecord(
-                    id=row.id,
-                    thread_id=row.thread_id,
-                    origin_run_id=row.origin_run_id,
-                    tool_call_id=row.tool_call_id,
-                    engine_ref=row.engine_ref,
-                    request=row.request_json,
-                    response=row.response_json,
-                    status=row.status,
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc),
-                )
-                for row in rows
-            ]
+    async def expire_open_interrupts(self, now: datetime) -> list[InterruptRecord]:
+        naive_now = now.replace(tzinfo=None) if now.tzinfo else now
+        return await self._update_interrupts_with_predicate(
+            select_predicate=(
+                InterruptRow.status == InterruptStatus.OPEN,
+                InterruptRow.expires_at <= naive_now,
+            ),
+            update_values={"status": InterruptStatus.EXPIRED},
+        )
 
     async def invalidate_open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
-        async with AsyncSession(self.engine) as session:
-            # First get the IDs without loading objects into session
-            id_result = await session.execute(
-                select(InterruptRow.id).where(
-                    InterruptRow.thread_id == thread_id,
-                    InterruptRow.status == InterruptStatus.OPEN,
-                )
-            )
-            ids = [row[0] for row in id_result]
-
-            if not ids:
-                return []
-
-            # Update using core update without ORM objects
-            await session.execute(
-                update(InterruptRow)
-                .where(InterruptRow.id.in_(ids))
-                .values(status=InterruptStatus.INVALIDATED)
-                .execution_options(synchronize_session=False)
-            )
-            await session.commit()
-
-            # Now fetch the updated records
-            result = await session.execute(select(InterruptRow).where(InterruptRow.id.in_(ids)))
-            rows = result.scalars().all()
-
-            return [
-                InterruptRecord(
-                    id=row.id,
-                    thread_id=row.thread_id,
-                    origin_run_id=row.origin_run_id,
-                    tool_call_id=row.tool_call_id,
-                    engine_ref=row.engine_ref,
-                    request=row.request_json,
-                    response=row.response_json,
-                    status=row.status,
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc),
-                )
-                for row in rows
-            ]
-
+        return await self._update_interrupts_with_predicate(
+            select_predicate=(
+                InterruptRow.thread_id == thread_id,
+                InterruptRow.status == InterruptStatus.OPEN,
+            ),
+            update_values={"status": InterruptStatus.INVALIDATED},
+        )

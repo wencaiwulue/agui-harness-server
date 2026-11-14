@@ -32,6 +32,13 @@ class InterruptStatus(str, Enum):
     INVALIDATED = "invalidated"
 
 
+class ExecutionSessionStatus(str, Enum):
+    STARTING = "starting"
+    ACTIVE = "active"
+    STOPPED = "stopped"
+    FAILED = "failed"
+
+
 class Capability(str, Enum):
     STREAMING = "STREAMING"
     CANCELLATION = "CANCELLATION"
@@ -128,3 +135,4 @@ class InterruptRecord:
     response: dict[str, Any] | None
     status: InterruptStatus
     expires_at: datetime
+    resolution_run_id: str | None = None
