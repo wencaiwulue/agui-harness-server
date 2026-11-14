@@ -1,0 +1,47 @@
+import json, os, subprocess, pytest
+
+class KindCluster:
+    def __init__(self):
+        self.base_url = os.environ["AH_TEST_BASE_URL"]
+
+    def wait_for_runner(self):
+        output = subprocess.check_output(["kubectl", "get", "pods", "-l", "app=agui-harness-runner", "-o", "json"])
+        pods = json.loads(output)["items"]
+        assert pods, "no Runner Pod found"
+        return pods[0]
+
+    def pod_environment(self, pod):
+        return {item["name"]: item.get("value") for item in pod["spec"]["containers"][0].get("env", [])}
+
+    def network_policy_allows_only(self, pod, allowed):
+        output = subprocess.check_output(["kubectl", "get", "networkpolicy", "-o", "json"])
+        policies = json.loads(output)["items"]
+        assert policies
+        for policy in policies:
+            for rule in policy["spec"].get("egress", []):
+                if any(port.get("port") == 53 for port in rule.get("ports", [])):
+                    continue
+                for peer in rule.get("to", []):
+                    if "ipBlock" in peer:
+                        continue
+                    app = peer.get("podSelector", {}).get("matchLabels", {}).get("app")
+                    assert app in allowed, f"unexpected egress peer: {peer}"
+        return True
+
+    def run_prompt(self, engine, prompt):
+        import httpx
+        payload = {"threadId": f"e2e-{engine}", "runId": "e2e-run-1", "messages": [{"id": "m1", "role": "user", "content": prompt}], "forwardedProps": {"engine": engine, "workspace": "default"}}
+        response = httpx.post(f"{self.base_url}/v1/agui/runs", headers={"X-User-ID": "e2e"}, json=payload, timeout=120)
+        response.raise_for_status()
+        return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    def resume(self, engine, interrupt):
+        import httpx
+        payload = {"threadId": f"e2e-{engine}", "runId": "e2e-run-2", "messages": [], "forwardedProps": {}, "resume": [{"interruptId": interrupt["id"], "status": "resolved", "payload": {"approved": True}}]}
+        response = httpx.post(f"{self.base_url}/v1/agui/runs", headers={"X-User-ID": "e2e"}, json=payload, timeout=120)
+        response.raise_for_status()
+        return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+@pytest.fixture
+def cluster():
+    return KindCluster()

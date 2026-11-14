@@ -1,0 +1,14 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+    runtime_type = "io.containerd.runsc.v1"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc.options]
+    BinaryName = "/usr/local/bin/runsc"
+nodes:
+- role: control-plane
+- role: worker
+  extraMounts:
+  - hostPath: RUNSC_PATH
+    containerPath: /usr/local/bin/runsc
