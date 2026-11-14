@@ -104,7 +104,7 @@ class StateStore(ABC):
 
     @abstractmethod
     async def create_lease(
-        self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime
+        self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime, thread_id: str
     ) -> None:
         """Create a credential lease (never stores token)."""
         pass

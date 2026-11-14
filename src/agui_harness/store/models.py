@@ -98,4 +98,5 @@ class CredentialLeaseRow(Base):
     endpoint = Column(String, nullable=False)
     expires_at = Column(DateTime, nullable=False)
     revoked = Column(Integer, nullable=False, default=0)
+    thread_id = Column(String, nullable=False, index=True)
     created_at = Column(DateTime, nullable=False, server_default=func.now())

@@ -274,7 +274,7 @@ class SQLiteStore(StateStore):
                 row.cleaned_up = 1
 
     async def create_lease(
-        self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime
+        self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime, thread_id: str
     ) -> None:
         async with AsyncSession(self.engine) as session:
             async with session.begin():
@@ -284,6 +284,7 @@ class SQLiteStore(StateStore):
                     endpoint=endpoint,
                     expires_at=expires_at,
                     revoked=0,
+                    thread_id=thread_id,
                 )
                 session.add(row)
 
@@ -489,19 +490,10 @@ class SQLiteStore(StateStore):
 
     async def active_leases_for_thread(self, thread_id: str) -> list[CredentialLease]:
         async with AsyncSession(self.engine) as session:
-            # First get active runs for the thread to find related leases
-            active_run_rows = await session.scalars(
-                select(RunRow.id).where(
-                    RunRow.thread_id == thread_id,
-                    RunRow.status.in_([RunStatus.QUEUED, RunStatus.RUNNING])
-                )
-            )
-            active_run_ids = list(active_run_rows)
-
-            # Get leases - note: leases aren't directly tied to runs/threads, but we'll
-            # get all active leases as a safe default since we can't track precise associations
+            # Get leases explicitly tied to this thread_id only
             rows = await session.scalars(
                 select(CredentialLeaseRow).where(
+                    CredentialLeaseRow.thread_id == thread_id,
                     CredentialLeaseRow.revoked == 0,
                     CredentialLeaseRow.expires_at > func.now(),
                 )

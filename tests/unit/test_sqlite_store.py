@@ -128,6 +128,8 @@ async def test_no_tokens_or_dummies_in_database(tmp_path):
     store = SQLiteStore(f"sqlite+aiosqlite:///{tmp_path}/test.db")
     await store.migrate()
 
+    await store.create_thread("t1", "alice", "w1", Engine.CLAUDE_CODE, None)
+
     lease = CredentialLease(
         provider_ref="ref-1",
         endpoint="https://api.example.com",
@@ -156,6 +158,7 @@ async def test_no_tokens_or_dummies_in_database(tmp_path):
         "ref-2",
         "https://api2.example.com",
         datetime.now(timezone.utc) + timedelta(hours=1),
+        "t1",
     )
 
     from sqlalchemy import select, text
@@ -194,9 +197,12 @@ async def test_lease_preservation_and_revocation(tmp_path):
     expires1 = datetime.now(timezone.utc) + timedelta(hours=1)
     expires2 = datetime.now(timezone.utc) + timedelta(hours=2)
 
-    await store.create_lease("lease-1", "ref-1", "https://api1.example.com", expires1)
-    await store.create_lease("lease-2", "ref-2", "https://api2.example.com", expires2)
-    await store.create_lease("lease-3", "ref-3", "https://api3.example.com", expires2)
+    await store.create_thread("thread-1", "alice", "w1", Engine.CLAUDE_CODE, None)
+    await store.create_thread("thread-2", "bob", "w2", Engine.CLAUDE_CODE, None)
+
+    await store.create_lease("lease-1", "ref-1", "https://api1.example.com", expires1, "thread-1")
+    await store.create_lease("lease-2", "ref-2", "https://api2.example.com", expires2, "thread-1")
+    await store.create_lease("lease-3", "ref-3", "https://api3.example.com", expires2, "thread-2")
 
     active = await store.active_leases()
     assert {lease.provider_ref for lease in active} == {"lease-1", "lease-2", "lease-3"}

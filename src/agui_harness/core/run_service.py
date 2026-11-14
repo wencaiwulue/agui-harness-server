@@ -141,7 +141,7 @@ class RunService:
             "user_id": thread.user_id,
         }
         lease = await self.credentials.issue(scope)
-        await self.store.create_lease(lease.provider_ref, lease.provider_ref, lease.endpoint, lease.expires_at)
+        await self.store.create_lease(lease.provider_ref, lease.provider_ref, lease.endpoint, lease.expires_at, thread.id)
 
         spec = SessionSpec(
             thread_id=thread.id,

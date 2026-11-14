@@ -16,7 +16,7 @@ async def test_restart_invalidates_active_work_without_replaying(recovery, store
         "exec-active", "kubernetes_gvisor", "pod-active", "http://runner", "runner-token",
         "active-thread", "alice", Engine.CLAUDE_CODE, "/workspace", "/home", "pvc-1", None, lease
     )
-    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(timezone.utc) + timedelta(minutes=15))
+    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(timezone.utc) + timedelta(minutes=15), "active-thread")
 
     await recovery.reconcile()
 
@@ -63,7 +63,9 @@ async def test_restart_invalidates_open_interrupts(recovery, store):
 
 @pytest.mark.asyncio
 async def test_restart_revokes_active_leases(recovery, store, fake_credentials):
-    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(timezone.utc) + timedelta(minutes=15))
+    from agui_harness.domain import Engine
+    await store.create_thread("test-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
+    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(timezone.utc) + timedelta(minutes=15), "test-thread")
 
     # Verify lease is active before recovery
     active_leases_before = await store.active_leases()
@@ -146,7 +148,7 @@ async def test_timeout_only_affects_specified_thread_not_others(recovery, store,
         "exec-1", "kubernetes_gvisor", "pod-1", "http://runner1", "runner-token1",
         "thread-1", "alice", Engine.CLAUDE_CODE, "/workspace1", "/home1", "pvc-1", None, lease1
     )
-    await store.create_lease("lease-1", "provider-ref1", "http://endpoint1", datetime.now(timezone.utc) + timedelta(minutes=15))
+    await store.create_lease("lease-1", "provider-ref1", "http://endpoint1", datetime.now(timezone.utc) + timedelta(minutes=15), "thread-1")
 
     # Create thread 2 - this should remain untouched
     await store.create_thread("thread-2", "bob", "w2", Engine.CLAUDE_CODE, None)
@@ -156,7 +158,7 @@ async def test_timeout_only_affects_specified_thread_not_others(recovery, store,
         "exec-2", "kubernetes_gvisor", "pod-2", "http://runner2", "runner-token2",
         "thread-2", "bob", Engine.CLAUDE_CODE, "/workspace2", "/home2", "pvc-2", None, lease2
     )
-    await store.create_lease("lease-2", "provider-ref2", "http://endpoint2", datetime.now(timezone.utc) + timedelta(minutes=15))
+    await store.create_lease("lease-2", "provider-ref2", "http://endpoint2", datetime.now(timezone.utc) + timedelta(minutes=15), "thread-2")
 
     # Mark both as running
     await store.set_run_status("run-1", RunStatus.RUNNING)
@@ -188,6 +190,15 @@ async def test_timeout_only_affects_specified_thread_not_others(recovery, store,
     thread2_sessions = await store.active_execution_sessions_for_thread("thread-2")
     assert len(thread2_sessions) == 1
     assert thread2_sessions[0].id == "exec-2"
+
+    # Verify thread 2's leases are still active (lease-2 should still exist, lease-1 should be revoked)
+    thread2_leases = await store.active_leases_for_thread("thread-2")
+    assert len(thread2_leases) == 1
+    assert thread2_leases[0].provider_ref == "lease-2"
+
+    # Verify thread 1's leases are revoked
+    thread1_leases = await store.active_leases_for_thread("thread-1")
+    assert len(thread1_leases) == 0
 
 
 @pytest.mark.asyncio
