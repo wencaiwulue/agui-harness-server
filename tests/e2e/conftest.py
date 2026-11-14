@@ -1,11 +1,20 @@
 import json, os, subprocess, pytest
 
+def kubectl_cmd():
+    cmd = ["kubectl"]
+    if "KUBECONFIG" in os.environ:
+        cmd.extend(["--kubeconfig", os.environ["KUBECONFIG"]])
+    if "NAMESPACE" in os.environ:
+        cmd.extend(["-n", os.environ["NAMESPACE"]])
+    return cmd
+
 class KindCluster:
     def __init__(self):
         self.base_url = os.environ["AH_TEST_BASE_URL"]
+        self.namespace = os.environ.get("NAMESPACE", "agui-harness-e2e")
 
     def wait_for_runner(self):
-        output = subprocess.check_output(["kubectl", "get", "pods", "-l", "app=agui-harness-runner", "-o", "json"])
+        output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-runner", "-o", "json", "-n", self.namespace])
         pods = json.loads(output)["items"]
         assert pods, "no Runner Pod found"
         return pods[0]
@@ -14,7 +23,7 @@ class KindCluster:
         return {item["name"]: item.get("value") for item in pod["spec"]["containers"][0].get("env", [])}
 
     def network_policy_allows_only(self, pod, allowed):
-        output = subprocess.check_output(["kubectl", "get", "networkpolicy", "-o", "json"])
+        output = subprocess.check_output(kubectl_cmd() + ["get", "networkpolicy", "-o", "json", "-n", self.namespace])
         policies = json.loads(output)["items"]
         assert policies
         for policy in policies:
