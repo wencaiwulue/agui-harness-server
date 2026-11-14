@@ -12,26 +12,40 @@ from agui_harness.domain import (
     SessionSpec,
     EngineEvent,
     StoredEvent,
+    ExecutionSession,
 )
 from agui_harness.ports.store import StateStore
 from agui_harness.ports.execution import ExecutionBackend
 from agui_harness.ports.credentials import CredentialBroker
+from agui_harness.ports.workspace import WorkspaceProvider
 from agui_harness.errors import HarnessError
 from agui_harness.agui.events import AguiMapper
+from agui_harness.agui.sse import EventStreamer
+from agui_harness.config import Settings
 
 
 class RunService:
-    def __init__(self, store: StateStore, execution: ExecutionBackend, credentials: CredentialBroker):
+    def __init__(
+        self,
+        store: StateStore,
+        execution: ExecutionBackend,
+        credentials: CredentialBroker,
+        workspace_provider: WorkspaceProvider,
+        settings: Settings,
+    ):
         self.store = store
         self.execution = execution
         self.credentials = credentials
-        self.execution_for: dict[str, Any] = {}  # thread_id -> session for approval pending runs
+        self.workspace_provider = workspace_provider
+        self.settings = settings
+        self.execution_for: dict[str, ExecutionSession] = {}  # thread_id -> session for approval pending runs
+        self.start_lock = asyncio.Lock()
 
     async def start_prompt(self, user_id: str, request: dict[str, Any], request_hash: str) -> Run:
         thread_id = request["threadId"]
         run_id = request["runId"]
         engine_str = request["forwardedProps"]["engine"]
-        workspace_id = request["forwardedProps"]["workspace"]
+        workspace_name = request["forwardedProps"]["workspace"]
         model = request["forwardedProps"].get("model")
 
         try:
@@ -39,38 +53,46 @@ class RunService:
         except ValueError:
             raise HarnessError("INVALID_ENGINE", f"Invalid engine: {engine_str}", 400)
 
-        thread = await self.store.get_thread(thread_id)
-        if thread is None:
-            thread = await self.store.create_thread(thread_id, user_id, workspace_id, engine, model)
-        elif thread.user_id != user_id:
-            raise HarnessError("FORBIDDEN", "Not your thread", 403)
+        # Validate model against engine allowlist
+        allowed_models = self.settings.engine_models.get(engine_str, [])
+        if model is not None and allowed_models and model not in allowed_models:
+            raise HarnessError("INVALID_MODEL", f"Model {model} not allowed for engine {engine_str}", 400)
 
-        # Check for existing run
-        existing_run = await self.store.get_run(run_id)
-        if existing_run is not None:
-            # Verify the existing run's thread belongs to this user
-            existing_thread = await self.store.get_thread(existing_run.thread_id)
-            if existing_thread and existing_thread.user_id != user_id:
-                raise HarnessError("FORBIDDEN", "Not your run", 403)
+        # Resolve workspace
+        workspace = self.workspace_provider.resolve(user_id, workspace_name)
 
-        # Create run - this handles idempotency and hash conflict checks
-        run = await self.store.create_run(run_id, thread_id, RunKind.PROMPT, request_hash)
+        async with self.start_lock:
+            thread = await self.store.get_thread(thread_id)
+            if thread is None:
+                thread = await self.store.create_thread(thread_id, user_id, workspace.id, engine, model)
+            else:
+                if thread.user_id != user_id:
+                    raise HarnessError("FORBIDDEN", "Not your thread", 403)
+                if thread.engine != engine:
+                    raise HarnessError("ENGINE_MISMATCH", f"Thread already uses engine {thread.engine}", 409)
 
-        # Only proceed with driving if this is a new run (not existing)
-        if existing_run is None:
-            # Check quota
+            # Check for existing run
+            existing_run = await self.store.get_run(run_id)
+            if existing_run is not None:
+                # Let store.create_run handle hash validation
+                return await self.store.create_run(run_id, thread_id, RunKind.PROMPT, request_hash)
+
+            # Check quota before creating run
             active_runs = await self.store.count_active_runs(user_id)
-            if active_runs > 1:  # Count includes our new QUEUED run
+            if active_runs >= self.settings.per_user_active_runs:
                 raise HarnessError("QUOTA_EXCEEDED", "Too many active runs", 429)
 
-            # Extract prompt from messages
-            prompt = ""
-            for msg in request.get("messages", []):
-                if msg.get("role") == "user":
-                    prompt = msg.get("content", "")
+            # Create run
+            run = await self.store.create_run(run_id, thread_id, RunKind.PROMPT, request_hash)
 
-            # Drive the run in the background
-            asyncio.create_task(self._drive_prompt(run, thread, prompt))
+        # Extract prompt from messages
+        prompt = ""
+        for msg in request.get("messages", []):
+            if msg.get("role") == "user":
+                prompt = msg.get("content", "")
+
+        # Drive the run in the background
+        asyncio.create_task(self._drive_prompt(run, thread, prompt, workspace))
 
         return run
 
@@ -79,19 +101,9 @@ class RunService:
         if thread is None or thread.user_id != user_id:
             raise HarnessError("FORBIDDEN", "Not your run", 403)
 
-        after = 0
-        while True:
-            events = await self.store.list_events(run.thread_id, after=after, run_id=run.id)
-            for event in events:
-                yield event
-                after = event.seq
-
-            # Check if run is terminal
-            current_run = await self.store.get_run(run.id)
-            if current_run and current_run.status in [RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.INTERRUPTED, RunStatus.CANCELLED]:
-                break
-
-            await asyncio.sleep(0.01)
+        streamer = EventStreamer(self.store)
+        async for event in streamer.run_events(run.thread_id, run.id):
+            yield event
 
     def mapper_events(self, mapper: AguiMapper, event: EngineEvent) -> list[dict[str, Any]]:
         mapped = mapper.map(event)
@@ -103,7 +115,7 @@ class RunService:
                 payload["runId"] = mapper.run_id
         return mapped
 
-    async def _drive_prompt(self, run: Run, thread: Thread, prompt: str) -> None:
+    async def _drive_prompt(self, run: Run, thread: Thread, prompt: str, workspace: Any) -> None:
         scope = {
             "key_name": f"ah-run-{run.id}",
             "models": [thread.model] if thread.model else [],
@@ -116,9 +128,9 @@ class RunService:
             thread_id=thread.id,
             user_id=thread.user_id,
             engine=thread.engine,
-            workspace_path=f"/workspaces/{thread.workspace_id}",
-            home_path="/home/harness",
-            pvc_name=f"ah-user-{thread.user_id}",
+            workspace_path=workspace.workspace_path,
+            home_path=workspace.home_path,
+            pvc_name=workspace.pvc_name,
             model=thread.model,
             lease=lease,
         )
@@ -130,7 +142,7 @@ class RunService:
             session.backend_ref,
             session.native_session_ref,
             session.runner_url,
-            session.runner_token,
+            "",  # Do not store runner_token
             thread.id,
             thread.user_id,
             thread.engine,
@@ -141,10 +153,10 @@ class RunService:
             lease,
         )
 
-        command = StartRunCommand(run_id=run.id, prompt=prompt)
+        command = StartRunCommand(run_id=run.id, prompt=prompt, native_session_ref=session.native_session_ref)
         await self._drive(run, session, command, lease)
 
-    async def _drive(self, run: Run, session: Any, command: StartRunCommand, lease: CredentialLease) -> None:
+    async def _drive(self, run: Run, session: ExecutionSession, command: StartRunCommand, lease: CredentialLease) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
         cleanup = True
         try:
@@ -154,6 +166,23 @@ class RunService:
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
+                if engine_event.kind == "session_ref":
+                    # Update native session ref
+                    native_ref = engine_event.payload.get("reference")
+                    if native_ref:
+                        # Update in-memory session
+                        session = ExecutionSession(
+                            id=session.id,
+                            backend_ref=session.backend_ref,
+                            native_session_ref=native_ref,
+                            runner_url=session.runner_url,
+                            runner_token=session.runner_token,
+                            spec=session.spec,
+                        )
+                        if run.thread_id in self.execution_for:
+                            self.execution_for[run.thread_id] = session
+                        # Persist to store
+                        await self.store.update_native_session_ref(session.id, native_ref)
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
             status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
@@ -161,6 +190,10 @@ class RunService:
         except HarnessError as error:
             await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
+        except Exception:
+            # Catch non-HarnessError exceptions
+            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
+            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:
             if cleanup:
                 await self.execution.close(session)

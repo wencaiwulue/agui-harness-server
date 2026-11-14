@@ -2,23 +2,26 @@ from agui_harness.domain import Capability, EngineEvent, ExecutionSession, Sessi
 
 
 class FakeExecutionBackend:
-    def __init__(self, events=None):
+    def __init__(self, events=None, raise_exception=None):
         self.events = events or [EngineEvent("text_delta", {"text": "hello"}), EngineEvent("completed")]
         self.close_calls = 0
         self.start_calls = 0
         self.session = None
         self.sessions = []
+        self.raise_exception = raise_exception
 
     def capabilities(self):
         return {Capability.STREAMING, Capability.CANCELLATION}
 
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
-        self.session = ExecutionSession("exec-1", "pod-1", spec.thread_id, "http://runner", "runner-token", spec)
+        self.session = ExecutionSession("exec-1", "pod-1", None, "http://runner", "runner-token", spec)
         self.sessions.append(self.session)
         return self.session
 
     async def start_run(self, session, command):
         self.start_calls += 1
+        if self.raise_exception:
+            raise self.raise_exception
         for event in self.events:
             yield event
 

@@ -1,6 +1,7 @@
 import pytest
 import pytest_asyncio
 from agui_harness.store.sqlite import SQLiteStore
+from agui_harness.config import Settings
 
 
 @pytest_asyncio.fixture
@@ -24,9 +25,26 @@ def fake_credentials():
 
 
 @pytest.fixture
-def run_service(store, fake_execution, fake_credentials):
+def workspace_provider():
+    from agui_harness.workspace.pvc import PvcWorkspaceProvider
+    return PvcWorkspaceProvider(pvc_prefix="ah", named={})
+
+
+@pytest.fixture
+def settings():
+    return Settings(per_user_active_runs=2, engine_models={"claude_code": [], "codex": []})
+
+
+@pytest.fixture
+def run_service(store, fake_execution, fake_credentials, workspace_provider, settings):
     from agui_harness.core.run_service import RunService
-    return RunService(store=store, execution=fake_execution, credentials=fake_credentials)
+    return RunService(
+        store=store,
+        execution=fake_execution,
+        credentials=fake_credentials,
+        workspace_provider=workspace_provider,
+        settings=settings,
+    )
 
 
 @pytest.fixture

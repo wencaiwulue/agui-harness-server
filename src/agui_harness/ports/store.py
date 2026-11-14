@@ -163,3 +163,8 @@ class StateStore(ABC):
     async def active_execution_sessions(self) -> list[ExecutionSession]:
         """Get active (not cleaned up) execution sessions for restart recovery."""
         pass
+
+    @abstractmethod
+    async def update_native_session_ref(self, session_id: str, native_session_ref: str) -> None:
+        """Update the native session reference for an execution session."""
+        pass

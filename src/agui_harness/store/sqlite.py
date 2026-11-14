@@ -408,3 +408,11 @@ class SQLiteStore(StateStore):
             ),
             update_values={"status": InterruptStatus.INVALIDATED},
         )
+
+    async def update_native_session_ref(self, session_id: str, native_session_ref: str) -> None:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                row = await session.get(ExecutionSessionRow, session_id)
+                if row is None:
+                    raise HarnessError("NOT_FOUND", "Execution session not found", 404)
+                row.native_session_ref = native_session_ref
