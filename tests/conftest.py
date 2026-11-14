@@ -53,3 +53,9 @@ def session_spec():
     from agui_harness.domain import CredentialLease, SessionSpec, Engine
     lease = CredentialLease("fake-lease", "http://litellm", "virtual-token", datetime.now(timezone.utc) + timedelta(minutes=15))
     return SessionSpec("thread-1", "alice", Engine.CLAUDE_CODE, "/workspaces/default", "/home/harness", "ah-user-alice", None, lease)
+
+
+@pytest.fixture
+def approval_service(run_service, store, fake_execution, fake_credentials):
+    from agui_harness.core.approval_service import ApprovalService
+    return ApprovalService(store=store, runs=run_service, execution=fake_execution, credentials=fake_credentials)

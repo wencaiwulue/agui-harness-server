@@ -13,6 +13,8 @@ from agui_harness.domain import (
     EngineEvent,
     StoredEvent,
     ExecutionSession,
+    ApprovalDecision,
+    InterruptStatus,
 )
 from agui_harness.ports.store import StateStore
 from agui_harness.ports.execution import ExecutionBackend
@@ -166,6 +168,16 @@ class RunService:
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
+                    # Create interrupt record
+                    await self.store.create_interrupt(
+                        interrupt_id=engine_event.payload.get("interrupt_id", "i1"),
+                        thread_id=run.thread_id,
+                        origin_run_id=run.id,
+                        tool_call_id=engine_event.payload.get("tool_call_id", "tc1"),
+                        engine_ref=engine_event.payload.get("engine_ref", "engine-1"),
+                        request=engine_event.payload.get("request", {}),
+                        ttl_seconds=engine_event.payload.get("ttl_seconds", 900),
+                    )
                 if engine_event.kind == "session_ref":
                     # Update native session ref
                     native_ref = engine_event.payload.get("reference")
@@ -198,5 +210,34 @@ class RunService:
             if cleanup:
                 await self.execution.close(session)
                 await self.credentials.revoke(lease)
+                if run.thread_id in self.execution_for:
+                    del self.execution_for[run.thread_id]
+
+    def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision]) -> None:
+        asyncio.create_task(self._drive_resume(run, session, decisions))
+
+    async def _drive_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision]) -> None:
+        mapper = AguiMapper(run.thread_id, run.id)
+        cleanup = True
+        try:
+            await self.store.set_run_status(run.id, RunStatus.RUNNING)
+            await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
+            async for engine_event in self.execution.resume_run(session, run.id, decisions):
+                for payload in self.mapper_events(mapper, engine_event):
+                    await self.store.append_event(run, payload["type"], payload)
+            await self.store.set_run_status(run.id, RunStatus.SUCCEEDED)
+        except HarnessError as error:
+            await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
+            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
+        except Exception:
+            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
+            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
+        finally:
+            if cleanup:
+                # Get lease from session spec if present
+                lease = session.spec.lease if session.spec else None
+                if lease:
+                    await self.execution.close(session)
+                    await self.credentials.revoke(lease)
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
