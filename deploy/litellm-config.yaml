@@ -1,0 +1,11 @@
+model_list:
+- model_name: claude-default
+  litellm_params:
+    model: deepseek/deepseek-chat
+    api_key: os.environ/DEEPSEEK_API_KEY
+- model_name: codex-default
+  litellm_params:
+    model: openai/qwen-plus
+    api_key: os.environ/BAILIAN_API_KEY
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

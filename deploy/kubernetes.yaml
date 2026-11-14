@@ -1,0 +1,128 @@
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: gvisor}
+handler: runsc
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: agui-harness-control}
+rules:
+- apiGroups: ["", "apps", "networking.k8s.io"]
+  resources: ["pods", "secrets", "networkpolicies"]
+  verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agui-harness-control}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: agui-harness-control}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agui-harness-control}
+subjects:
+- kind: ServiceAccount
+  name: agui-harness-control
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: agui-harness-db}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: ah-user-e2e}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: ah-user-live-test}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agui-harness-control}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: agui-harness-control}}
+  template:
+    metadata: {labels: {app: agui-harness-control}}
+    spec:
+      serviceAccountName: agui-harness-control
+      automountServiceAccountToken: true
+      containers:
+      - name: control
+        image: agui-harness-control:local
+        imagePullPolicy: IfNotPresent
+        env:
+        - {name: AH_DATABASE_URL, value: "sqlite+aiosqlite:////data/harness.db"}
+        - {name: AH_LITELLM_MASTER_KEY, value: "mock-master"}
+        - {name: AH_LITELLM_BASE_URL, value: "http://litellm:4000"}
+        - {name: AH_RUNNER_IMAGE, value: "agui-harness-runner:local"}
+        - {name: AH_RUNTIME_CLASS_NAME, value: "gvisor"}
+        - {name: AH_ENGINE_MODELS, value: '{"claude_code":["claude-default"],"codex":["codex-default"]}'}
+        - name: AH_K8S_NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        ports: [{containerPort: 8000}]
+        readinessProbe: {httpGet: {path: /readyz, port: 8000}}
+        livenessProbe: {httpGet: {path: /healthz, port: 8000}}
+        volumeMounts: [{name: db, mountPath: /data}]
+      volumes:
+      - name: db
+        persistentVolumeClaim: {claimName: agui-harness-db}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: agui-harness-control}
+spec:
+  selector: {app: agui-harness-control}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: agui-harness-default-deny}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: agui-harness-runner-allow}
+spec:
+  podSelector: {matchLabels: {app: agui-harness-runner}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app: agui-harness-control}}
+    ports: [{port: 8080}]
+  egress:
+  - to:
+    - podSelector: {matchLabels: {app: agui-harness-control}}
+    - podSelector: {matchLabels: {app: litellm}}
+  - to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {k8s-app: kube-dns}}
+    ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: agui-harness-control-allow}
+spec:
+  podSelector: {matchLabels: {app: agui-harness-control}}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - podSelector: {matchLabels: {app: agui-harness-runner}}
+    - podSelector: {matchLabels: {app: litellm}}
+  - to:
+    - ipBlock: {cidr: 10.96.0.1/32}
+    ports: [{port: 443}]
+  - to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {k8s-app: kube-dns}}
+    ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
