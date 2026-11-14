@@ -65,6 +65,7 @@ class InterruptRow(Base):
     request_json = Column(JSON, nullable=False)
     response_json = Column(JSON, nullable=True)
     status = Column(Enum(InterruptStatus), nullable=False, default=InterruptStatus.OPEN)
+    resolution_run_id = Column(String, nullable=True)
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, nullable=False, server_default=func.now())
 

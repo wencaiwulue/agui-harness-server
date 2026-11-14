@@ -12,6 +12,8 @@ from agui_harness.domain import (
     StoredEvent,
     ExecutionSession,
     CredentialLease,
+    InterruptStatus,
+    InterruptRecord,
 )
 
 
@@ -114,4 +116,49 @@ class StateStore(ABC):
     @abstractmethod
     async def active_leases(self) -> list[str]:
         """List active lease IDs."""
+        pass
+
+    @abstractmethod
+    async def create_interrupt(
+        self,
+        interrupt_id: str,
+        thread_id: str,
+        origin_run_id: str,
+        tool_call_id: str,
+        engine_ref: str,
+        request: dict[str, Any],
+        ttl_seconds: int,
+    ) -> InterruptRecord:
+        """Create a new interrupt."""
+        pass
+
+    @abstractmethod
+    async def open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
+        """Get all OPEN interrupts for a thread."""
+        pass
+
+    @abstractmethod
+    async def resolve_interrupt(
+        self,
+        interrupt_id: str,
+        resolution_run_id: str,
+        status: InterruptStatus,
+        response: dict[str, Any] | None,
+    ) -> None:
+        """Resolve an interrupt. Raises HarnessError(409) if not OPEN."""
+        pass
+
+    @abstractmethod
+    async def expire_open_interrupts(self, now: datetime) -> list[InterruptRecord]:
+        """Expire OPEN interrupts where expires_at <= now. Return affected records."""
+        pass
+
+    @abstractmethod
+    async def invalidate_open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
+        """Invalidate all OPEN interrupts for a thread. Return affected records."""
+        pass
+
+    @abstractmethod
+    async def active_execution_sessions(self) -> list[ExecutionSession]:
+        """Get active (not cleaned up) execution sessions for restart recovery."""
         pass
