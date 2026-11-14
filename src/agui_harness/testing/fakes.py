@@ -56,12 +56,16 @@ class FakeExecutionBackend:
         self.raise_exception = raise_exception
         # Track if we've emitted approval for a given thread
         self._approval_emitted = set()
+        self._session_counter = 0
 
     def capabilities(self):
         return {Capability.STREAMING, Capability.CANCELLATION}
 
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
-        self.session = ExecutionSession("exec-1", "pod-1", None, "http://runner", "runner-token", spec)
+        self._session_counter += 1
+        session_id = f"exec-{self._session_counter}"
+        pod_id = f"pod-{self._session_counter}"
+        self.session = ExecutionSession(session_id, pod_id, None, "http://runner", "runner-token", spec)
         self.sessions.append(self.session)
         return self.session
 
