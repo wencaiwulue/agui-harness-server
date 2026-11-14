@@ -1,5 +1,6 @@
 import pytest
 import pytest_asyncio
+from fastapi.testclient import TestClient
 from agui_harness.store.sqlite import SQLiteStore
 from agui_harness.config import Settings
 
@@ -59,3 +60,9 @@ def session_spec():
 def approval_service(run_service, store, fake_execution, fake_credentials):
     from agui_harness.core.approval_service import ApprovalService
     return ApprovalService(store=store, runs=run_service, execution=fake_execution, credentials=fake_credentials)
+
+
+@pytest.fixture
+def client(run_service, approval_service):
+    from agui_harness.api.app import create_app
+    return TestClient(create_app(runs=run_service, approvals=approval_service))

@@ -14,14 +14,17 @@ class EventStreamer:
     def __init__(self, store):
         self.store = store
 
-    async def run_events(self, thread_id: str, run_id: str, after: int = 0):
+    async def run_events(self, thread_id: str, run_id: str | None, after: int = 0):
         cursor = after
         while True:
             events = await self.store.list_events(thread_id, cursor, run_id)
             for event in events:
                 cursor = event.seq
                 yield event
-            if any(event.type in {"RUN_FINISHED", "RUN_ERROR"} for event in events):
+            if run_id and any(event.type in {"RUN_FINISHED", "RUN_ERROR"} for event in events):
                 return
             if not events:
-                await asyncio.sleep(0.1)
+                if run_id:
+                    await asyncio.sleep(0.1)
+                else:
+                    return
