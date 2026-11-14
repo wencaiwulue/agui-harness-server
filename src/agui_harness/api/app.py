@@ -8,9 +8,9 @@ def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
     if runs is None:
         # Production mode - build services from settings
         from agui_harness.config import Settings
-        # Note: bootstrap.build_services doesn't exist yet, we'll just use the injected mode for now
-        # For now, require injection in all cases
-        raise NotImplementedError("Production mode requires bootstrap.build_services")
+        from agui_harness.core.bootstrap import build_services
+        settings = Settings()
+        runs, approvals, recovery = build_services(settings)
 
     app = FastAPI()
     app.state.runs = runs

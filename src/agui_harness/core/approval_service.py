@@ -121,27 +121,75 @@ class ApprovalService:
         self.runs.schedule_resume(run, session, domain_decisions)
         return run
 
-    async def cancel(self, user_id: str, thread_id: str) -> None:
+    async def cancel(self, user_id: str, thread_id: str, run_id: str | None = None) -> None:
+        """
+        Cancel a run or thread. If run_id is provided, cancel only that run's active work
+        and open interrupts. Preserve later resume history.
+        """
         thread = await self.store.get_thread(thread_id)
         if thread is None or thread.user_id != user_id:
             raise HarnessError("FORBIDDEN", "not your thread", 403)
 
-        open_interrupts = await self.store.open_interrupts(thread_id)
+        if run_id is None:
+            # Legacy behavior - cancel entire thread (for backward compatibility)
+            open_interrupts = await self.store.open_interrupts(thread_id)
 
-        if thread_id in self.runs.execution_for:
-            session = self.runs.execution_for[thread_id]
-            await self.execution.cancel_run(session, None)
+            if thread_id in self.runs.execution_for:
+                session = self.runs.execution_for[thread_id]
+                await self.execution.cancel_run(session, None)
 
-        for interrupt in open_interrupts:
-            await self.store.resolve_interrupt(
-                interrupt.id,
-                interrupt.origin_run_id,
-                InterruptStatus.CANCELLED,
-                {},
-            )
-            await self.store.set_run_status(interrupt.origin_run_id, RunStatus.CANCELLED)
+            for interrupt in open_interrupts:
+                await self.store.resolve_interrupt(
+                    interrupt.id,
+                    interrupt.origin_run_id,
+                    InterruptStatus.CANCELLED,
+                    {},
+                )
+                await self.store.set_run_status(interrupt.origin_run_id, RunStatus.CANCELLED)
 
-        await self._cleanup_session(thread_id)
+            await self._cleanup_session(thread_id)
+        else:
+            # Cancel only the specified run
+            run = await self.store.get_run(run_id)
+            if run is None:
+                raise HarnessError("NOT_FOUND", "run not found", 404)
+            if run.thread_id != thread_id:
+                raise HarnessError("FORBIDDEN", "run does not belong to thread", 403)
+
+            # Get only interrupts for this specific run
+            all_interrupts = await self.store.get_interrupts(thread_id)
+            run_interrupts = [i for i in all_interrupts if i.origin_run_id == run_id]
+            open_run_interrupts = [i for i in run_interrupts if i.status == InterruptStatus.OPEN]
+
+            # Check if this run has an active session and if we should clean it up
+            has_other_active_work = False
+            if thread_id in self.runs.execution_for:
+                # Check if there are other open interrupts for different runs
+                all_open_interrupts = await self.store.open_interrupts(thread_id)
+                has_other_active_work = any(
+                    i.origin_run_id != run_id for i in all_open_interrupts
+                )
+
+                if not has_other_active_work:
+                    # No other active work - cancel the execution
+                    session = self.runs.execution_for[thread_id]
+                    await self.execution.cancel_run(session, run_id)
+
+            # Cancel only this run's interrupts
+            for interrupt in open_run_interrupts:
+                await self.store.resolve_interrupt(
+                    interrupt.id,
+                    run_id,
+                    InterruptStatus.CANCELLED,
+                    {},
+                )
+
+            # Set this run's status to CANCELLED
+            await self.store.set_run_status(run_id, RunStatus.CANCELLED)
+
+            # Only clean up the session if there's no other active work
+            if thread_id in self.runs.execution_for and not has_other_active_work:
+                await self._cleanup_session(thread_id)
 
     async def expire_due(self, now: datetime) -> list:
         # Convert to naive UTC for store

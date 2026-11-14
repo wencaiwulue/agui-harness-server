@@ -3,8 +3,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class ForwardedProps(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    engine: str
-    workspace: str
+    engine: str | None = None
+    workspace: str = "default"
     model: str | None = None
 
 

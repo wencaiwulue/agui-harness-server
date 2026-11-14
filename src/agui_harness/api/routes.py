@@ -1,8 +1,9 @@
 import hashlib
 import json
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Query
 from fastapi.responses import StreamingResponse
 from agui_harness.agui.sse import SseEncoder, EventStreamer
+from agui_harness.agui.sse_heartbeat import with_sse_heartbeat
 from agui_harness.api.auth import current_user
 from agui_harness.api.schemas import RunAgentInput
 from agui_harness.errors import HarnessError
@@ -28,9 +29,13 @@ async def start_run(body: RunAgentInput, request: Request):
     else:
         run = await request.app.state.runs.start_prompt(user_id, raw, request_hash)
 
-    async def body_stream():
+    async def event_stream():
         async for event in request.app.state.runs.stream(run, user_id):
             yield SseEncoder.encode(event)
+
+    async def body_stream():
+        async for chunk in with_sse_heartbeat(event_stream()):
+            yield chunk
 
     return StreamingResponse(
         body_stream(),
@@ -60,7 +65,11 @@ async def get_thread(thread_id: str, request: Request):
 
 
 @router.get("/v1/threads/{thread_id}/events/stream")
-async def get_events_stream(thread_id: str, request: Request):
+async def get_events_stream(
+    thread_id: str,
+    request: Request,
+    after: int = Query(0, description="Start after this sequence number")
+):
     user_id = current_user(request)
     thread = await request.app.state.runs.store.get_thread(thread_id)
     if thread is None:
@@ -68,19 +77,24 @@ async def get_events_stream(thread_id: str, request: Request):
     if thread.user_id != user_id:
         raise HarnessError("FORBIDDEN", "not your thread", 403)
 
-    last_event_id = 0
+    # Last-Event-ID header takes precedence over query parameter
+    after_seq = after
     last_event_id_header = request.headers.get("Last-Event-ID")
     if last_event_id_header:
         try:
-            last_event_id = int(last_event_id_header)
+            after_seq = int(last_event_id_header)
         except ValueError:
             pass
 
     streamer = EventStreamer(request.app.state.runs.store)
 
-    async def body_stream():
-        async for event in streamer.run_events(thread_id, None, last_event_id):
+    async def event_stream():
+        async for event in streamer.run_events(thread_id, None, after_seq):
             yield SseEncoder.encode(event)
+
+    async def body_stream():
+        async for chunk in with_sse_heartbeat(event_stream()):
+            yield chunk
 
     return StreamingResponse(
         body_stream(),
@@ -107,8 +121,8 @@ async def cancel_run(thread_id: str, run_id: str, request: Request):
         raise HarnessError("NOT_FOUND", "run not found", 404)
     if run.thread_id != thread_id:
         raise HarnessError("FORBIDDEN", "run does not belong to thread", 403)
-    # Cancel the thread (existing implementation is thread-based)
-    await request.app.state.approvals.cancel(user_id, thread_id)
+    # Cancel only this run
+    await request.app.state.approvals.cancel(user_id, thread_id, run_id)
     return {"status": "cancelled"}
 
 

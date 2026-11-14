@@ -46,19 +46,9 @@ class RunService:
     async def start_prompt(self, user_id: str, request: dict[str, Any], request_hash: str) -> Run:
         thread_id = request["threadId"]
         run_id = request["runId"]
-        engine_str = request["forwardedProps"]["engine"]
+        engine_str = request["forwardedProps"].get("engine")
         workspace_name = request["forwardedProps"]["workspace"]
         model = request["forwardedProps"].get("model")
-
-        try:
-            engine = Engine(engine_str)
-        except ValueError:
-            raise HarnessError("INVALID_ENGINE", f"Invalid engine: {engine_str}", 400)
-
-        # Validate model against engine allowlist
-        allowed_models = self.settings.engine_models.get(engine_str, [])
-        if model is not None and allowed_models and model not in allowed_models:
-            raise HarnessError("INVALID_MODEL", f"Model {model} not allowed for engine {engine_str}", 400)
 
         # Check for open interrupts before proceeding
         open_interrupts = await self.store.open_interrupts(thread_id)
@@ -71,12 +61,34 @@ class RunService:
         async with self.start_lock:
             thread = await self.store.get_thread(thread_id)
             if thread is None:
+                # New thread - engine is required!
+                if engine_str is None:
+                    raise HarnessError("INVALID_ENGINE", "Engine is required for new threads", 400)
+                try:
+                    engine = Engine(engine_str)
+                except ValueError:
+                    raise HarnessError("INVALID_ENGINE", f"Invalid engine: {engine_str}", 400)
+                # Validate model against engine allowlist
+                allowed_models = self.settings.engine_models.get(engine_str, [])
+                if model is not None and allowed_models and model not in allowed_models:
+                    raise HarnessError("INVALID_MODEL", f"Model {model} not allowed for engine {engine_str}", 400)
                 thread = await self.store.create_thread(thread_id, user_id, workspace.id, engine, model)
             else:
+                # Existing thread - use existing engine if not provided
                 if thread.user_id != user_id:
                     raise HarnessError("FORBIDDEN", "Not your thread", 403)
-                if thread.engine != engine:
-                    raise HarnessError("ENGINE_MISMATCH", f"Thread already uses engine {thread.engine}", 409)
+                if engine_str is not None:
+                    try:
+                        engine = Engine(engine_str)
+                    except ValueError:
+                        raise HarnessError("INVALID_ENGINE", f"Invalid engine: {engine_str}", 400)
+                    if thread.engine != engine:
+                        raise HarnessError("ENGINE_MISMATCH", f"Thread already uses engine {thread.engine}", 409)
+                    # Validate model against engine allowlist if engine provided
+                    allowed_models = self.settings.engine_models.get(engine_str, [])
+                    if model is not None and allowed_models and model not in allowed_models:
+                        raise HarnessError("INVALID_MODEL", f"Model {model} not allowed for engine {engine_str}", 400)
+                engine = thread.engine
 
             # Check for existing run
             existing_run = await self.store.get_run(run_id)
