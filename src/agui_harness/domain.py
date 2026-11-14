@@ -55,7 +55,7 @@ class SessionSpec:
     home_path: str
     pvc_name: str
     model: str | None
-    lease: CredentialLease
+    lease: CredentialLease | None
     native_session_ref: str | None = None
 
 
@@ -65,7 +65,7 @@ class ExecutionSession:
     backend_ref: str
     native_session_ref: str | None
     runner_url: str
-    runner_token: str
+    runner_token: str | None
     spec: SessionSpec
 
 

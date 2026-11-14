@@ -208,6 +208,36 @@ class SQLiteStore(StateStore):
                     spec=spec,
                 )
 
+    async def active_execution_sessions(self) -> list[ExecutionSession]:
+        async with AsyncSession(self.engine) as session:
+            rows = await session.scalars(
+                select(ExecutionSessionRow).where(ExecutionSessionRow.cleaned_up == 0)
+            )
+            sessions = []
+            for row in rows:
+                spec = SessionSpec(
+                    thread_id=row.thread_id,
+                    user_id=row.user_id,
+                    engine=row.engine,
+                    workspace_path=row.workspace_path,
+                    home_path=row.home_path,
+                    pvc_name=row.pvc_name,
+                    model=row.model,
+                    lease=None,
+                    native_session_ref=row.native_session_ref,
+                )
+                sessions.append(
+                    ExecutionSession(
+                        id=row.id,
+                        backend_ref=row.backend_ref,
+                        native_session_ref=row.native_session_ref,
+                        runner_url=row.runner_url,
+                        runner_token=None,
+                        spec=spec,
+                    )
+                )
+            return sessions
+
     async def complete_execution_session(self, session_id: str) -> None:
         async with AsyncSession(self.engine) as session:
             async with session.begin():
@@ -414,14 +444,3 @@ class SQLiteStore(StateStore):
                 for row in rows
             ]
 
-    async def active_execution_sessions(self) -> list[ExecutionSession]:
-        # Note: We need a runner_token to return ExecutionSession, but it's not stored.
-        # For recovery, we'll return minimal objects. This might need revisiting.
-        async with AsyncSession(self.engine) as session:
-            rows = await session.scalars(
-                select(ExecutionSessionRow).where(ExecutionSessionRow.cleaned_up == 0)
-            )
-            # Since we can't return full ExecutionSession without runner_token,
-            # this method might need adjustment based on actual recovery needs.
-            # For now, return empty list as placeholder.
-            return []
