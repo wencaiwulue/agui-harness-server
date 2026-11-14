@@ -1,0 +1,256 @@
+from __future__ import annotations
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select, update, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from agui_harness.domain import (
+    Engine,
+    RunKind,
+    RunStatus,
+    Thread,
+    Run,
+    StoredEvent,
+    ExecutionSession,
+    SessionSpec,
+    CredentialLease,
+)
+from agui_harness.errors import HarnessError
+from agui_harness.ports.store import StateStore
+from agui_harness.store.models import (
+    Base,
+    ThreadRow,
+    RunRow,
+    EventRow,
+    InterruptRow,
+    ExecutionSessionRow,
+    CredentialLeaseRow,
+)
+
+
+class SQLiteStore(StateStore):
+    def __init__(self, url: str):
+        self.engine = create_async_engine(url)
+        self.url = url
+
+    async def migrate(self) -> None:
+        async with self.engine.begin() as conn:
+            await conn.run_sync(lambda c: c.execute(text("PRAGMA journal_mode=WAL")))
+            await conn.run_sync(Base.metadata.create_all)
+
+    async def close(self) -> None:
+        await self.engine.dispose()
+
+    async def create_thread(
+        self, thread_id: str, user_id: str, workspace_id: str, engine: Engine, model: str | None
+    ) -> Thread:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                row = ThreadRow(
+                    id=thread_id,
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                    engine=engine,
+                    model=model,
+                )
+                session.add(row)
+                return Thread(row.id, row.user_id, row.workspace_id, row.engine, row.model)
+
+    async def get_thread(self, thread_id: str) -> Thread | None:
+        async with AsyncSession(self.engine) as session:
+            row = await session.get(ThreadRow, thread_id)
+            if row is None:
+                return None
+            return Thread(row.id, row.user_id, row.workspace_id, row.engine, row.model)
+
+    async def create_run(
+        self, run_id: str, thread_id: str, kind: RunKind, request_hash: str
+    ) -> Run:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                existing = await session.get(RunRow, run_id)
+                if existing is not None:
+                    if existing.request_hash != request_hash:
+                        raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
+                    return Run(
+                        existing.id, existing.thread_id, existing.status, existing.request_hash, existing.error_code
+                    )
+                row = RunRow(
+                    id=run_id,
+                    thread_id=thread_id,
+                    kind=kind,
+                    status=RunStatus.QUEUED,
+                    request_hash=request_hash,
+                )
+                session.add(row)
+                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+
+    async def get_run(self, run_id: str) -> Run | None:
+        async with AsyncSession(self.engine) as session:
+            row = await session.get(RunRow, run_id)
+            if row is None:
+                return None
+            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+
+    async def set_run_status(
+        self, run_id: str, status: RunStatus, error_code: str | None = None
+    ) -> Run:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                row = await session.get(RunRow, run_id)
+                if row is None:
+                    raise HarnessError("NOT_FOUND", "Run not found", 404)
+                row.status = status
+                row.error_code = error_code
+                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+
+    async def count_active_runs(self, user_id: str) -> int:
+        async with AsyncSession(self.engine) as session:
+            result = await session.scalar(
+                select(func.count(RunRow.id))
+                .select_from(RunRow)
+                .join(ThreadRow, ThreadRow.id == RunRow.thread_id)
+                .where(
+                    ThreadRow.user_id == user_id,
+                    RunRow.status.in_([RunStatus.QUEUED, RunStatus.RUNNING]),
+                )
+            )
+            return result or 0
+
+    async def append_event(self, run: Run, event_type: str, payload: dict[str, Any]) -> StoredEvent:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                next_seq = await session.scalar(
+                    select(func.coalesce(func.max(EventRow.seq), 0) + 1).where(
+                        EventRow.thread_id == run.thread_id
+                    )
+                )
+                row = EventRow(
+                    thread_id=run.thread_id,
+                    run_id=run.id,
+                    seq=next_seq,
+                    type=event_type,
+                    payload_json=payload,
+                )
+                session.add(row)
+                return StoredEvent(next_seq, run.thread_id, run.id, event_type, payload)
+
+    async def list_events(
+        self, thread_id: str, after: int = 0, run_id: str | None = None, limit: int = 1000
+    ) -> list[StoredEvent]:
+        async with AsyncSession(self.engine) as session:
+            query = select(EventRow).where(
+                EventRow.thread_id == thread_id, EventRow.seq > after
+            )
+            if run_id is not None:
+                query = query.where(EventRow.run_id == run_id)
+            rows = await session.scalars(
+                query.order_by(EventRow.seq).limit(min(limit, 1000))
+            )
+            return [
+                StoredEvent(row.seq, row.thread_id, row.run_id, row.type, row.payload_json)
+                for row in rows
+            ]
+
+    async def create_execution_session(
+        self,
+        session_id: str,
+        backend_ref: str,
+        native_session_ref: str | None,
+        runner_url: str,
+        runner_token: str,
+        thread_id: str,
+        user_id: str,
+        engine: Engine,
+        workspace_path: str,
+        home_path: str,
+        pvc_name: str,
+        model: str | None,
+    ) -> ExecutionSession:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                row = ExecutionSessionRow(
+                    id=session_id,
+                    backend_ref=backend_ref,
+                    native_session_ref=native_session_ref,
+                    runner_url=runner_url,
+                    runner_token=runner_token,
+                    thread_id=thread_id,
+                    user_id=user_id,
+                    engine=engine,
+                    workspace_path=workspace_path,
+                    home_path=home_path,
+                    pvc_name=pvc_name,
+                    model=model,
+                    cleaned_up=0,
+                )
+                session.add(row)
+                # Create a dummy lease for the SessionSpec
+                dummy_lease = CredentialLease(
+                    provider_ref="dummy",
+                    endpoint="dummy",
+                    token="dummy",
+                    expires_at=datetime.now(),
+                )
+                spec = SessionSpec(
+                    thread_id=row.thread_id,
+                    user_id=row.user_id,
+                    engine=row.engine,
+                    workspace_path=row.workspace_path,
+                    home_path=row.home_path,
+                    pvc_name=row.pvc_name,
+                    model=row.model,
+                    lease=dummy_lease,
+                    native_session_ref=row.native_session_ref,
+                )
+                return ExecutionSession(
+                    id=row.id,
+                    backend_ref=row.backend_ref,
+                    native_session_ref=row.native_session_ref,
+                    runner_url=row.runner_url,
+                    runner_token=row.runner_token,
+                    spec=spec,
+                )
+
+    async def complete_execution_session(self, session_id: str) -> None:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                await session.execute(
+                    update(ExecutionSessionRow)
+                    .where(ExecutionSessionRow.id == session_id)
+                    .values(cleaned_up=1)
+                )
+
+    async def create_lease(
+        self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime
+    ) -> None:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                row = CredentialLeaseRow(
+                    id=lease_id,
+                    provider_ref=provider_ref,
+                    endpoint=endpoint,
+                    expires_at=expires_at,
+                    revoked=0,
+                )
+                session.add(row)
+
+    async def revoke_lease(self, lease_id: str) -> None:
+        async with AsyncSession(self.engine) as session:
+            async with session.begin():
+                await session.execute(
+                    update(CredentialLeaseRow)
+                    .where(CredentialLeaseRow.id == lease_id)
+                    .values(revoked=1)
+                )
+
+    async def active_leases(self) -> list[str]:
+        async with AsyncSession(self.engine) as session:
+            rows = await session.scalars(
+                select(CredentialLeaseRow.id).where(
+                    CredentialLeaseRow.revoked == 0,
+                    CredentialLeaseRow.expires_at > func.now(),
+                )
+            )
+            return list(rows)
