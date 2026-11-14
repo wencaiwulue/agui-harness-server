@@ -10,7 +10,7 @@ def approval_request():
 
 
 def resume_request(first, approved=True):
-    return {"threadId": first.thread_id, "runId": f"{first.id}-resume", "messages": [], "forwardedProps": {}, "resume": [{"interruptId": "i1", "status": "resolved", "payload": {"approved": approved}}]}
+    return {"threadId": first.thread_id, "runId": f"{first.id}-resume", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": approved}}]}
 
 
 def partial_resume():

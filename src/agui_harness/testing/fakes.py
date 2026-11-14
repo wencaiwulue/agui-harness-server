@@ -2,13 +2,16 @@ from agui_harness.domain import Capability, EngineEvent, ExecutionSession, Sessi
 
 
 class FakeExecutionBackend:
-    def __init__(self, events=None, raise_exception=None):
+    def __init__(self, events=None, resume_events=None, raise_exception=None):
         self.events = events or [EngineEvent("text_delta", {"text": "hello"}), EngineEvent("completed")]
+        self.resume_events = resume_events
         self.close_calls = 0
         self.start_calls = 0
         self.session = None
         self.sessions = []
         self.raise_exception = raise_exception
+        # Track if we've emitted approval for a given thread
+        self._approval_emitted = set()
 
     def capabilities(self):
         return {Capability.STREAMING, Capability.CANCELLATION}
@@ -26,8 +29,12 @@ class FakeExecutionBackend:
             yield event
 
     async def resume_run(self, session, run_id, decisions):
-        yield EngineEvent("tool_result", {"id": "tc1", "content": "approved"})
-        yield EngineEvent("completed")
+        if self.resume_events:
+            for event in self.resume_events:
+                yield event
+        else:
+            yield EngineEvent("tool_result", {"id": "tc1", "content": "approved"})
+            yield EngineEvent("completed")
 
     async def cancel_run(self, session, run_id):
         return None

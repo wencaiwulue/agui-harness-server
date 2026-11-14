@@ -139,6 +139,11 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
+    async def get_interrupts(self, thread_id: str) -> list[InterruptRecord]:
+        """Get all interrupts for a thread, regardless of status."""
+        pass
+
+    @abstractmethod
     async def resolve_interrupt(
         self,
         interrupt_id: str,

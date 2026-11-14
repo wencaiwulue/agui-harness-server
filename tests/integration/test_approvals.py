@@ -1,6 +1,8 @@
 import pytest
 import asyncio
-from agui_harness.domain import EngineEvent
+from datetime import datetime, timedelta, timezone
+from agui_harness.domain import EngineEvent, Engine, RunKind, InterruptStatus, RunStatus
+from agui_harness.errors import HarnessError
 
 
 @pytest.mark.asyncio
@@ -18,6 +20,7 @@ async def test_approval_resumes_in_new_run_without_replaying_tool(approval_servi
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
     interrupted = [event async for event in run_service.stream(first, "alice")]
     assert interrupted[-1].payload["outcome"]["type"] == "interrupt"
 
@@ -29,10 +32,8 @@ async def test_approval_resumes_in_new_run_without_replaying_tool(approval_servi
 
 
 @pytest.mark.asyncio
-async def test_partial_resume_is_rejected(approval_service, store, run_service, fake_execution):
-    from tests.factories import partial_resume, approval_request
-    from agui_harness.domain import Engine, RunKind, EngineEvent
-    from agui_harness.errors import HarnessError
+async def test_partial_resume_is_rejected(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
 
     # First create a real interrupted run to get the session into execution_for
     fake_execution.events = [
@@ -43,21 +44,22 @@ async def test_partial_resume_is_rejected(approval_service, store, run_service, 
             "message": "Approve tool call?"
         }),
     ]
-    # Start the run which will create the interrupt and session
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
     await asyncio.sleep(0.05)
     # Now manually add the second interrupt
     await store.create_interrupt("i2", first.thread_id, first.id, "tc2", "engine-2", {}, 900)
 
+    # Try partial resume - note the snake_case interrupt_id vs camelCase in old tests
+    req = {"threadId": first.thread_id, "runId": "partial-resume", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
+
     with pytest.raises(HarnessError) as error:
-        await approval_service.start_resume("alice", partial_resume(), "partial-hash")
+        await approval_service.start_resume("alice", req, "partial-hash")
     assert error.value.code == "INVALID_RESUME"
 
 
 @pytest.mark.asyncio
 async def test_cancel_cancels_run_and_interrupts(approval_service, run_service, store, fake_execution):
     from tests.factories import approval_request
-    from agui_harness.domain import RunStatus, InterruptStatus
 
     # Set up fake execution to emit approval request
     fake_execution.events = [
@@ -70,7 +72,6 @@ async def test_cancel_cancels_run_and_interrupts(approval_service, run_service, 
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    # Wait for interrupt to be created
     await asyncio.sleep(0.05)
 
     await approval_service.cancel("alice", first.thread_id)
@@ -86,8 +87,7 @@ async def test_cancel_cancels_run_and_interrupts(approval_service, run_service, 
 
 @pytest.mark.asyncio
 async def test_expire_due_expires_interrupts(approval_service, store):
-    from datetime import datetime, timedelta, timezone
-    from agui_harness.domain import Engine, RunKind, InterruptStatus
+    from agui_harness.domain import Engine, RunKind
 
     await store.create_thread("approval-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
     await store.create_run("approval-run", "approval-thread", RunKind.PROMPT, "hash")
@@ -105,10 +105,8 @@ async def test_expire_due_expires_interrupts(approval_service, store):
 
 
 @pytest.mark.asyncio
-async def test_approval_after_crash_returns_execution_unknown(approval_service, store, run_service, fake_execution):
+async def test_approval_after_crash_returns_execution_unknown(approval_service, run_service, store, fake_execution):
     from tests.factories import approval_request
-    from agui_harness.domain import Engine, RunKind, InterruptStatus, EngineEvent
-    from agui_harness.errors import HarnessError
 
     # Set up fake execution to emit approval request
     fake_execution.events = [
@@ -127,9 +125,8 @@ async def test_approval_after_crash_returns_execution_unknown(approval_service, 
     # Now simulate a crash: invalidate the interrupts but leave the session in memory
     await store.invalidate_open_interrupts(first.thread_id)
 
-    # Try to resume - it should fail with EXECUTION_UNKNOWN because there are no open interrupts
-    # but the session still exists
-    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interruptId": "i1", "status": "resolved", "payload": {"approved": True}}]}
+    # Try to resume - it should fail with EXECUTION_UNKNOWN
+    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
 
     with pytest.raises(HarnessError) as error:
         await approval_service.start_resume("alice", req, "resume-hash")
@@ -139,7 +136,6 @@ async def test_approval_after_crash_returns_execution_unknown(approval_service, 
 @pytest.mark.asyncio
 async def test_approval_without_session_returns_execution_unknown(approval_service, store):
     from agui_harness.domain import Engine, RunKind
-    from agui_harness.errors import HarnessError
 
     # Create a thread, run, and interrupt (simulating a crash where the session was lost)
     thread = await store.create_thread("approval-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
@@ -147,8 +143,263 @@ async def test_approval_without_session_returns_execution_unknown(approval_servi
     await store.create_interrupt("i1", thread.id, run.id, "tc1", "engine-1", {}, 900)
 
     # Try to resume without having the session in execution_for
-    req = {"threadId": thread.id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interruptId": "i1", "status": "resolved", "payload": {"approved": True}}]}
+    req = {"threadId": thread.id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
 
     with pytest.raises(HarnessError) as error:
         await approval_service.start_resume("alice", req, "resume-hash")
     assert error.value.code == "EXECUTION_UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_identical_replay_returns_existing_run(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?"
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # First resume
+    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
+    second = await approval_service.start_resume("alice", req, "resume-hash")
+
+    # Identical replay should return same run
+    replay = await approval_service.start_resume("alice", req, "resume-hash")
+    assert replay.id == second.id
+
+
+@pytest.mark.asyncio
+async def test_conflicting_decision_returns_409(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?"
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # First approve
+    req1 = {"threadId": first.thread_id, "runId": "resume1", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
+    await approval_service.start_resume("alice", req1, "hash1")
+
+    # Now try to reject the same interrupt
+    req2 = {"threadId": first.thread_id, "runId": "resume2", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": False}}]}
+    with pytest.raises(HarnessError) as error:
+        await approval_service.start_resume("alice", req2, "hash2")
+    assert error.value.code == "INTERRUPT_CONFLICT"
+
+
+@pytest.mark.asyncio
+async def test_expired_resume_returns_interrupt_expired(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request with 0 ttl
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?",
+            "ttl_seconds": 0
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # Try to resume - should fail with INTERRUPT_EXPIRED
+    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
+
+    with pytest.raises(HarnessError) as error:
+        await approval_service.start_resume("alice", req, "resume-hash")
+    assert error.value.code == "INTERRUPT_EXPIRED"
+
+
+@pytest.mark.asyncio
+async def test_ordinary_prompt_rejected_with_open_interrupts(run_service, store, fake_execution):
+    from tests.factories import approval_request, normal_request
+
+    # Set up fake execution to emit approval request
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?"
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # Try to start a new prompt - should be rejected
+    req = normal_request()
+    req["threadId"] = first.thread_id
+    req["runId"] = "second-run"
+
+    with pytest.raises(HarnessError) as error:
+        await run_service.start_prompt("alice", req, "second-hash")
+    assert error.value.code == "INVALID_RESUME"
+
+
+@pytest.mark.asyncio
+async def test_invalid_payload_status_rejected(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?"
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # Try with invalid status
+    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "invalid", "payload": {"approved": True}}]}
+
+    with pytest.raises(HarnessError) as error:
+        await approval_service.start_resume("alice", req, "resume-hash")
+    assert error.value.code == "INVALID_RESUME"
+
+
+@pytest.mark.asyncio
+async def test_resolved_missing_approved_rejected(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?"
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # Try resolved without approved boolean
+    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {}}]}
+
+    with pytest.raises(HarnessError) as error:
+        await approval_service.start_resume("alice", req, "resume-hash")
+    assert error.value.code == "INVALID_RESUME"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_with_payload_rejected(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?"
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # Try cancelled with payload
+    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "cancelled", "payload": {"approved": False}}]}
+
+    with pytest.raises(HarnessError) as error:
+        await approval_service.start_resume("alice", req, "resume-hash")
+    assert error.value.code == "INVALID_RESUME"
+
+
+@pytest.mark.asyncio
+async def test_repeated_interrupt_on_resume(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request first
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?"
+        }),
+    ]
+
+    # And another approval when resuming
+    fake_execution.resume_events = [
+        EngineEvent("tool_call", {"id": "tc2", "name": "delete_file", "input": {"path": "test.txt"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i2",
+            "tool_call": {"id": "tc2", "name": "delete_file", "input": {"path": "test.txt"}},
+            "message": "Approve delete?"
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # Resume
+    req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
+    second = await approval_service.start_resume("alice", req, "resume-hash")
+    await asyncio.sleep(0.05)
+
+    # Check we have a new interrupt
+    open_interrupts = await store.open_interrupts(first.thread_id)
+    assert len(open_interrupts) == 1
+    assert open_interrupts[0].id == "i2"
+
+    # Check run status is INTERRUPTED
+    run = await store.get_run(second.id)
+    assert run.status == RunStatus.INTERRUPTED
+
+
+@pytest.mark.asyncio
+async def test_expire_due_preserves_interrupted_run_status(approval_service, run_service, store, fake_execution):
+    from tests.factories import approval_request
+
+    # Set up fake execution to emit approval request
+    fake_execution.events = [
+        EngineEvent("tool_call", {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}}),
+        EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {"path": "test.txt", "content": "hello"}},
+            "message": "Approve tool call?",
+            "ttl_seconds": 0
+        }),
+    ]
+
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    # Verify it's INTERRUPTED first
+    run = await store.get_run(first.id)
+    assert run.status == RunStatus.INTERRUPTED
+
+    # Expire the interrupt
+    expired = await approval_service.expire_due(datetime.now(timezone.utc))
+    assert len(expired) == 1
+
+    # Verify run is still INTERRUPTED
+    run = await store.get_run(first.id)
+    assert run.status == RunStatus.INTERRUPTED

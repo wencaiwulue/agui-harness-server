@@ -338,6 +338,13 @@ class SQLiteStore(StateStore):
             )
             return [_interrupt_row_to_record(row) for row in rows]
 
+    async def get_interrupts(self, thread_id: str) -> list[InterruptRecord]:
+        async with AsyncSession(self.engine) as session:
+            rows = await session.scalars(
+                select(InterruptRow).where(InterruptRow.thread_id == thread_id)
+            )
+            return [_interrupt_row_to_record(row) for row in rows]
+
     async def resolve_interrupt(
         self,
         interrupt_id: str,

@@ -60,6 +60,11 @@ class RunService:
         if model is not None and allowed_models and model not in allowed_models:
             raise HarnessError("INVALID_MODEL", f"Model {model} not allowed for engine {engine_str}", 400)
 
+        # Check for open interrupts before proceeding
+        open_interrupts = await self.store.open_interrupts(thread_id)
+        if open_interrupts:
+            raise HarnessError("INVALID_RESUME", "thread has open interrupts; resume instead", 409)
+
         # Resolve workspace
         workspace = self.workspace_provider.resolve(user_id, workspace_name)
 
@@ -168,15 +173,17 @@ class RunService:
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
-                    # Create interrupt record
+                    # Extract interrupt details from the payload
+                    payload = engine_event.payload
+                    tool_call = payload.get("tool_call", {})
                     await self.store.create_interrupt(
-                        interrupt_id=engine_event.payload.get("interrupt_id", "i1"),
+                        interrupt_id=payload["interrupt_id"],
                         thread_id=run.thread_id,
                         origin_run_id=run.id,
-                        tool_call_id=engine_event.payload.get("tool_call_id", "tc1"),
-                        engine_ref=engine_event.payload.get("engine_ref", "engine-1"),
-                        request=engine_event.payload.get("request", {}),
-                        ttl_seconds=engine_event.payload.get("ttl_seconds", 900),
+                        tool_call_id=tool_call["id"],
+                        engine_ref=payload.get("engine_ref", "engine-1"),
+                        request=payload,
+                        ttl_seconds=payload.get("ttl_seconds", 900),
                     )
                 if engine_event.kind == "session_ref":
                     # Update native session ref
@@ -223,9 +230,25 @@ class RunService:
             await self.store.set_run_status(run.id, RunStatus.RUNNING)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.resume_run(session, run.id, decisions):
+                if engine_event.kind == "approval_requested":
+                    cleanup = False
+                    self.execution_for[run.thread_id] = session
+                    # Extract interrupt details from the payload
+                    payload = engine_event.payload
+                    tool_call = payload.get("tool_call", {})
+                    await self.store.create_interrupt(
+                        interrupt_id=payload["interrupt_id"],
+                        thread_id=run.thread_id,
+                        origin_run_id=run.id,
+                        tool_call_id=tool_call["id"],
+                        engine_ref=payload.get("engine_ref", "engine-1"),
+                        request=payload,
+                        ttl_seconds=payload.get("ttl_seconds", 900),
+                    )
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
-            await self.store.set_run_status(run.id, RunStatus.SUCCEEDED)
+            status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
+            await self.store.set_run_status(run.id, status)
         except HarnessError as error:
             await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
