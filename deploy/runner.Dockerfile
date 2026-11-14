@@ -17,11 +17,13 @@ COPY pyproject.toml ./
 COPY deploy/constraints.txt /opt/constraints.txt
 COPY src ./src
 COPY wheelhouse ./wheelhouse
+# Give harness user ownership of /opt/app for pip/venv to work
+RUN chown -R harness:harness /opt/app && chmod -R ugo+rX /opt/app && chmod ugo+r /opt/constraints.txt
+USER 10001
 # Create venv and install from wheelhouse
 ENV PIP_NO_SELF_CHECK=1 PIP_NO_INDEX=1
-RUN python3 -m venv /opt/venv && \
-    /opt/venv/bin/pip install --no-cache-dir --no-index --find-links=/opt/app/wheelhouse --constraint /opt/constraints.txt --no-build-isolation .
-USER 10001
-ENV PATH="/opt/venv/bin:${PATH}" PYTHONUNBUFFERED=1
+RUN python3 -m venv /opt/app/venv && \
+    /opt/app/venv/bin/pip install --no-cache-dir --no-index --find-links=/opt/app/wheelhouse --constraint /opt/constraints.txt --no-build-isolation .
+ENV PATH="/opt/app/venv/bin:${PATH}" PYTHONUNBUFFERED=1
 EXPOSE 8080
 CMD ["python", "-m", "agui_harness.runner.app"]
