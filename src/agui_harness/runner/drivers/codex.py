@@ -7,10 +7,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 from typing import Any, AsyncIterator
 
 from agui_harness.domain import EngineEvent, ApprovalDecision
+from agui_harness.errors import HarnessError
 from agui_harness.runner.drivers.base import BaseDriver
 
 
@@ -24,16 +26,33 @@ class JsonRpcProcess:
         self._pending_requests: dict[str, asyncio.Future] = {}
         self._next_id = 1
         self._reader_task: asyncio.Task | None = None
-        self._notification_queue: asyncio.Queue[dict] = asyncio.Queue()
+        self._notification_queue: asyncio.Queue[dict | None] = asyncio.Queue()
 
     async def start(self) -> None:
         """Start the Codex app-server process."""
+        # Validate spec and lease before starting
+        if not self.spec:
+            raise HarnessError("invalid_spec", "Session spec is required to start Codex process")
+        if not self.spec.lease:
+            raise HarnessError("missing_lease", "Credential lease is required to start Codex process")
+        if not self.spec.workspace_path:
+            raise HarnessError("invalid_workspace", "Workspace path is required")
+        if not os.path.exists(self.spec.workspace_path):
+            raise HarnessError(
+                "workspace_not_found",
+                f"Workspace path does not exist: {self.spec.workspace_path}"
+            )
+        if not os.path.isdir(self.spec.workspace_path):
+            raise HarnessError(
+                "invalid_workspace",
+                f"Workspace path is not a directory: {self.spec.workspace_path}"
+            )
+
         # Build environment
         env = os.environ.copy()
-        if self.spec and self.spec.home_path:
+        if self.spec.home_path:
             env["CODEX_HOME"] = os.path.join(self.spec.home_path, ".codex")
-        if self.spec and self.spec.lease:
-            env["OPENAI_API_KEY"] = self.spec.lease.token
+        env["OPENAI_API_KEY"] = self.spec.lease.token
 
         # Start the process
         self._process = await asyncio.create_subprocess_exec(
@@ -55,7 +74,7 @@ class JsonRpcProcess:
                 if not line_bytes:
                     break
 
-                line = line_bytes.decode("utf-8").strip()
+                line = line_bytes.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
 
@@ -63,13 +82,19 @@ class JsonRpcProcess:
                     message = json.loads(line)
                     await self._handle_message(message)
                 except json.JSONDecodeError:
-                    # Ignore invalid JSON lines
-                    pass
+                    # Ignore invalid JSON lines but continue reading
+                    continue
         except asyncio.CancelledError:
             pass
-        except Exception:
-            # We don't want to crash the whole driver on read errors
-            pass
+        except Exception as e:
+            # Propagate errors as ENGINE_ERROR events
+            await self._notification_queue.put({
+                "method": "_internal_error",
+                "params": {"error": str(e)}
+            })
+        finally:
+            # Always send sentinel to close the queue
+            await self._notification_queue.put(None)
 
     async def _handle_message(self, message: dict) -> None:
         """Handle an incoming JSON-RPC message."""
@@ -79,14 +104,14 @@ class JsonRpcProcess:
             if "result" in message:
                 future.set_result(message["result"])
             elif "error" in message:
-                future.set_exception(Exception(message["error"]))
+                future.set_exception(Exception(str(message["error"])))
         elif "method" in message:
             # This is a notification
             await self._notification_queue.put(message)
 
     async def request(self, method: str, params: dict) -> Any:
         """Send a JSON-RPC request and wait for the response."""
-        request_id = self._next_id
+        request_id = str(self._next_id)
         self._next_id += 1
 
         request = {
@@ -133,6 +158,8 @@ class JsonRpcProcess:
         """Async iterator for reading notifications."""
         while True:
             notification = await self._notification_queue.get()
+            if notification is None:
+                break
             yield notification
 
     async def cancel(self) -> None:
@@ -149,9 +176,10 @@ class JsonRpcProcess:
             try:
                 if hasattr(os, "getpgid") and hasattr(os, "killpg"):
                     pgid = os.getpgid(self._process.pid)
-                    os.killpg(pgid, 15)  # SIGTERM
+                    os.killpg(pgid, signal.SIGTERM)
             except (OSError, ProcessLookupError):
-                pass
+                # Fall back to terminating just the process
+                self._process.terminate()
 
             # Wait for it to exit
             try:
@@ -161,7 +189,7 @@ class JsonRpcProcess:
                 try:
                     if hasattr(os, "getpgid") and hasattr(os, "killpg"):
                         pgid = os.getpgid(self._process.pid)
-                        os.killpg(pgid, 9)  # SIGKILL
+                        os.killpg(pgid, signal.SIGKILL)
                 except (OSError, ProcessLookupError):
                     self._process.kill()
 
@@ -169,10 +197,11 @@ class JsonRpcProcess:
         """Close the process and clean up all resources."""
         await self.cancel()
 
-        # Fail all pending requests
-        for future in list(self._pending_requests.values()):
+        # Fail all pending requests and clear them
+        for request_id, future in list(self._pending_requests.items()):
             if not future.done():
                 future.set_exception(Exception("Process closed"))
+        self._pending_requests.clear()
 
 
 class CodexDriver(BaseDriver):
@@ -183,24 +212,37 @@ class CodexDriver(BaseDriver):
         self.spec = spec
         self.rpc = rpc
         self.native_session_ref = spec.native_session_ref if spec else None
-        self.pending: dict[str, str] = {}  # Maps interrupt_id to JSON-RPC request_id
+        self.pending: dict[str, str] = {}  # Maps interrupt_id → JSON-RPC request_id
         self.queue: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
         self.thread_id: str | None = None
         self.turn_id: str | None = None
         self._reader_task: asyncio.Task | None = None
+        self._session_initialized: bool = False
 
     async def start_session(self, spec) -> None:
         """Start a session with the given spec."""
         self.spec = spec
         self.native_session_ref = spec.native_session_ref
+
         if self.rpc is None:
             self.rpc = JsonRpcProcess(spec)
             await self.rpc.start()
 
+        # Initialize protocol exactly once per session
+        if not self._session_initialized:
+            await self.rpc.request("initialize", {
+                "clientInfo": {"name": "agui-harness", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": False},
+            })
+            await self.rpc.notify("initialized", {})
+            self._session_initialized = True
+
     def provider_config(self) -> dict:
         """Build provider configuration from the session spec."""
-        if not self.spec or not self.spec.lease:
-            return {}
+        if not self.spec:
+            raise HarnessError("invalid_spec", "Session spec is required for provider config")
+        if not self.spec.lease:
+            raise HarnessError("missing_lease", "Credential lease is required for provider config")
 
         return {
             "model_providers": {
@@ -215,19 +257,15 @@ class CodexDriver(BaseDriver):
 
     async def start_turn(self, command) -> AsyncIterator[EngineEvent]:
         """Start a turn with the given command and yield events."""
+        if not self.spec:
+            raise HarnessError("invalid_spec", "Session spec is required to start a turn")
+
         if not self.rpc:
             await self.start_session(self.spec)
 
         # Update native session ref from command if provided
         if command.native_session_ref:
             self.native_session_ref = command.native_session_ref
-
-        # Initialize protocol
-        await self.rpc.request("initialize", {
-            "clientInfo": {"name": "agui-harness", "version": "0.1.0"},
-            "capabilities": {"experimentalApi": False},
-        })
-        await self.rpc.notify("initialized", {})
 
         # Start or resume thread
         if self.native_session_ref:
@@ -236,15 +274,15 @@ class CodexDriver(BaseDriver):
                 "approvalPolicy": "on-request",
                 "approvalsReviewer": "user",
                 "sandbox": "workspace-write",
-                "cwd": self.spec.workspace_path if self.spec else None,
+                "cwd": self.spec.workspace_path,
             })
         else:
             response = await self.rpc.request("thread/start", {
-                "model": self.spec.model if self.spec else None,
+                "model": self.spec.model,
                 "approvalPolicy": "on-request",
                 "approvalsReviewer": "user",
                 "sandbox": "workspace-write",
-                "cwd": self.spec.workspace_path if self.spec else None,
+                "cwd": self.spec.workspace_path,
                 "config": self.provider_config(),
             })
 
@@ -258,7 +296,7 @@ class CodexDriver(BaseDriver):
             "approvalPolicy": "on-request",
             "sandboxPolicy": {
                 "type": "workspaceWrite",
-                "writableRoots": [self.spec.workspace_path] if self.spec else [],
+                "writableRoots": [self.spec.workspace_path],
             },
         })
         self.turn_id = turn_response["turn"]["id"]
@@ -279,6 +317,9 @@ class CodexDriver(BaseDriver):
             if self.rpc:
                 async for notification in self.rpc.read_notifications():
                     await self._convert_notification(notification)
+        except Exception as e:
+            # Propagate unexpected errors as ENGINE_ERROR
+            await self.queue.put(EngineEvent("ENGINE_ERROR", {"error": str(e)}))
         finally:
             await self.queue.put(None)
 
@@ -287,7 +328,11 @@ class CodexDriver(BaseDriver):
         method = notification.get("method", "")
         params = notification.get("params", {})
 
-        if method == "item/agentMessage/delta":
+        if method == "_internal_error":
+            # Internal error from reader task
+            await self.queue.put(EngineEvent("ENGINE_ERROR", {"error": params.get("error", "Unknown error")}))
+
+        elif method == "item/agentMessage/delta":
             # Text delta from the agent
             text = params.get("text", "")
             if text:
@@ -338,6 +383,7 @@ class CodexDriver(BaseDriver):
             if interrupt_id not in self.pending:
                 continue
 
+            # Remove from pending exactly once
             request_id = self.pending.pop(interrupt_id)
 
             if decision.status == "cancelled":
@@ -384,6 +430,9 @@ class CodexDriver(BaseDriver):
 
         # Clear pending approvals
         self.pending.clear()
+
+        # Reset session state
+        self._session_initialized = False
 
         # Close the RPC process
         if self.rpc:
