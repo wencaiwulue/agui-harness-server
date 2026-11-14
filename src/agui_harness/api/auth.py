@@ -4,8 +4,16 @@ from agui_harness.errors import HarnessError
 
 USER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 
+
 def current_user(request: Request) -> str:
-    value = request.headers.get("X-User-ID", "")
+    # Get header name from settings if available, default to X-User-ID
+    header_name = "X-User-ID"
+    if "app" in request.scope:
+        app = request.scope["app"]
+        if hasattr(app, "state") and hasattr(app.state, "settings"):
+            header_name = app.state.settings.user_header
+
+    value = request.headers.get(header_name, "")
     if not USER_ID.fullmatch(value):
         raise HarnessError("UNAUTHENTICATED", "missing or invalid user identity", 401)
     return value

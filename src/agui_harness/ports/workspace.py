@@ -1,6 +1,17 @@
-from abc import ABC, abstractmethod
+from abc import abstractmethod
+from dataclasses import dataclass
 from typing import Protocol
-from agui_harness.workspace.pvc import Workspace
+
+
+@dataclass(frozen=True)
+class Workspace:
+    id: str
+    user_id: str
+    name: str
+    pvc_name: str
+    workspace_path: str
+    home_path: str
+
 
 class WorkspaceProvider(Protocol):
     @abstractmethod

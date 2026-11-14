@@ -1,17 +1,9 @@
-from dataclasses import dataclass
 import re
 from agui_harness.errors import HarnessError
+from agui_harness.ports.workspace import Workspace
 
 NAME = re.compile(r"[a-z0-9][-a-z0-9]{0,62}")
 
-@dataclass(frozen=True)
-class Workspace:
-    id: str
-    user_id: str
-    name: str
-    pvc_name: str
-    workspace_path: str
-    home_path: str
 
 class PvcWorkspaceProvider:
     def __init__(self, pvc_prefix: str, named: dict[str, str]):
