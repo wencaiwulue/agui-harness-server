@@ -114,7 +114,11 @@ kind: NetworkPolicy
 metadata: {name: agui-harness-control-allow}
 spec:
   podSelector: {matchLabels: {app: agui-harness-control}}
-  policyTypes: [Egress]
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app: auth-gateway}}
+    ports: [{port: 8000}]
   egress:
   - to:
     - podSelector: {matchLabels: {app: agui-harness-runner}}
@@ -122,6 +126,26 @@ spec:
   - to:
     - ipBlock: {cidr: 10.96.0.1/32}
     ports: [{port: 443}]
+  - to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {k8s-app: kube-dns}}
+    ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: agui-harness-litellm-allow}
+spec:
+  podSelector: {matchLabels: {app: litellm}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app: agui-harness-control}}
+    - podSelector: {matchLabels: {app: agui-harness-runner}}
+    ports: [{port: 4000}]
+  egress:
+  - to:
+    - ipBlock: {cidr: 0.0.0.0/0}
+    ports: [{port: 443}, {port: 80}]
   - to:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
       podSelector: {matchLabels: {k8s-app: kube-dns}}

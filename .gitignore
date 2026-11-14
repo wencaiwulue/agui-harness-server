@@ -10,3 +10,6 @@ __pycache__/
 *.db-shm
 *.db-wal
 *.egg-info/
+build/
+wheelhouse/
+deploy/codex-*.tar.gz
