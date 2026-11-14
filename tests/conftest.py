@@ -95,6 +95,6 @@ def backend():
 
 
 @pytest.fixture
-def recovery(store, fake_execution, fake_credentials):
+def recovery(store, fake_execution, fake_credentials, settings):
     from agui_harness.core.recovery import RecoveryService
-    return RecoveryService(store, fake_execution, fake_credentials)
+    return RecoveryService(store, fake_execution, fake_credentials, settings)

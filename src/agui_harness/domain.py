@@ -122,6 +122,7 @@ class Run:
     status: RunStatus
     request_hash: str
     error_code: str | None = None
+    started_at: datetime | None = None
 
 
 @dataclass(frozen=True)

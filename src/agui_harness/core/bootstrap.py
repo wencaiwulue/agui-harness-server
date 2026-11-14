@@ -39,6 +39,6 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
     # Create services
     runs = RunService(store, execution, credentials, workspace_provider, settings)
     approvals = ApprovalService(store, runs, execution, credentials)
-    recovery = RecoveryService(store, execution, credentials)
+    recovery = RecoveryService(store, execution, credentials, settings)
 
     return runs, approvals, recovery

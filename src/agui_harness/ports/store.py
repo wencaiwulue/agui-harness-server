@@ -115,8 +115,8 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
-    async def active_leases(self) -> list[str]:
-        """List active lease IDs."""
+    async def active_leases(self) -> list[CredentialLease]:
+        """List active leases (recovery-safe, tokens empty)."""
         pass
 
     @abstractmethod

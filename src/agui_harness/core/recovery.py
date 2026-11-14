@@ -1,18 +1,20 @@
 from __future__ import annotations
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
-from agui_harness.domain import RunStatus, ExecutionSessionStatus, CredentialLease
+from agui_harness.domain import RunStatus, ExecutionSessionStatus, CredentialLease, Run
 
 
 class RecoveryService:
-    def __init__(self, store, execution, credentials):
+    def __init__(self, store, execution, credentials, settings):
         self.store = store
         self.execution = execution
         self.credentials = credentials
+        self.settings = settings
         self._approval_expiry_task = None
         self._execution_deadline_task = None
         self._running = False
+        self._execution_deadline_interval = 60  # 1 minute default, configurable for tests
 
     async def reconcile(self):
         """Reconcile the system state after a restart."""
@@ -35,10 +37,15 @@ class RecoveryService:
             finally:
                 await self.store.complete_execution_session(session.id, ExecutionSessionStatus.FAILED)
 
-        # Revoke active leases - we just mark them as revoked in the store
-        # since we don't have the full lease objects to pass to the broker
-        for lease_id in await self.store.active_leases():
-            await self.store.revoke_lease(lease_id)
+        # Revoke active leases
+        for lease in await self.store.active_leases():
+            try:
+                await self.credentials.revoke(lease)
+            except Exception:
+                # Continue revoking other leases even if one fails
+                pass
+            finally:
+                await self.store.revoke_lease(lease.provider_ref)
 
     async def start_background_tasks(self):
         """Start the background maintenance tasks."""
@@ -53,21 +60,22 @@ class RecoveryService:
         """Stop and await the background maintenance tasks."""
         self._running = False
 
+        tasks = []
         if self._approval_expiry_task:
             self._approval_expiry_task.cancel()
-            try:
-                await self._approval_expiry_task
-            except asyncio.CancelledError:
-                pass
-            self._approval_expiry_task = None
-
+            tasks.append(self._approval_expiry_task)
         if self._execution_deadline_task:
             self._execution_deadline_task.cancel()
+            tasks.append(self._execution_deadline_task)
+
+        for task in tasks:
             try:
-                await self._execution_deadline_task
+                await task
             except asyncio.CancelledError:
                 pass
-            self._execution_deadline_task = None
+
+        self._approval_expiry_task = None
+        self._execution_deadline_task = None
 
     async def _approval_expiry_loop(self):
         """Background loop that expires approvals periodically."""
@@ -84,10 +92,52 @@ class RecoveryService:
         """Background loop that enforces execution deadlines."""
         while self._running:
             try:
-                # TODO: Implement execution deadline enforcement
-                # This would involve tracking when runs started and marking them as failed if they exceed a deadline
-                pass
+                await self._enforce_execution_deadlines()
             except Exception:
                 # Log but continue running
                 pass
-            await asyncio.sleep(300)  # Check every 5 minutes
+            await asyncio.sleep(self._execution_deadline_interval)
+
+    async def _enforce_execution_deadlines(self):
+        """Check active runs and enforce execution deadlines."""
+        now = datetime.now(timezone.utc)
+        timeout = timedelta(seconds=self.settings.run_timeout_seconds)
+
+        for run in await self.store.runs_in_status([RunStatus.RUNNING]):
+            if run.started_at is None:
+                continue
+
+            # Make sure started_at is timezone-aware
+            started_at = run.started_at
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+
+            if now - started_at > timeout:
+                await self._handle_run_timeout(run)
+
+    async def _handle_run_timeout(self, run: Run):
+        """Handle a run that has exceeded its execution deadline."""
+        # Find and close active execution sessions for this run's thread
+        sessions = await self.store.active_execution_sessions()
+        for session in sessions:
+            if session.spec.thread_id == run.thread_id:
+                try:
+                    if self.execution:
+                        await self.execution.close(session)
+                except Exception:
+                    pass
+                finally:
+                    await self.store.complete_execution_session(session.id, ExecutionSessionStatus.FAILED)
+
+        # Revoke active leases
+        for lease in await self.store.active_leases():
+            try:
+                await self.credentials.revoke(lease)
+            except Exception:
+                pass
+            finally:
+                await self.store.revoke_lease(lease.provider_ref)
+
+        # Mark run as failed with timeout error
+        await self.store.set_run_status(run.id, RunStatus.FAILED, "EXECUTION_TIMEOUT")
+        await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "EXECUTION_TIMEOUT", "message": "execution exceeded maximum allowed duration"})

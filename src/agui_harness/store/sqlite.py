@@ -92,7 +92,8 @@ class SQLiteStore(StateStore):
                     if existing.request_hash != request_hash:
                         raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
                     return Run(
-                        existing.id, existing.thread_id, existing.status, existing.request_hash, existing.error_code
+                        existing.id, existing.thread_id, existing.status, existing.request_hash,
+                        existing.error_code, existing.started_at
                     )
                 row = RunRow(
                     id=run_id,
@@ -102,14 +103,14 @@ class SQLiteStore(StateStore):
                     request_hash=request_hash,
                 )
                 session.add(row)
-                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def get_run(self, run_id: str) -> Run | None:
         async with AsyncSession(self.engine) as session:
             row = await session.get(RunRow, run_id)
             if row is None:
                 return None
-            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def set_run_status(
         self, run_id: str, status: RunStatus, error_code: str | None = None
@@ -121,7 +122,10 @@ class SQLiteStore(StateStore):
                     raise HarnessError("NOT_FOUND", "Run not found", 404)
                 row.status = status
                 row.error_code = error_code
-                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+                # Set started_at when transitioning to RUNNING
+                if status == RunStatus.RUNNING and row.started_at is None:
+                    row.started_at = func.now()
+                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def count_active_runs(self, user_id: str) -> int:
         async with AsyncSession(self.engine) as session:
@@ -291,15 +295,40 @@ class SQLiteStore(StateStore):
                     raise HarnessError("NOT_FOUND", "Credential lease not found", 404)
                 row.revoked = 1
 
-    async def active_leases(self) -> list[str]:
+    async def active_leases(self) -> list[CredentialLease]:
         async with AsyncSession(self.engine) as session:
             rows = await session.scalars(
-                select(CredentialLeaseRow.id).where(
+                select(CredentialLeaseRow).where(
                     CredentialLeaseRow.revoked == 0,
                     CredentialLeaseRow.expires_at > func.now(),
                 )
             )
-            return list(rows)
+            return [
+                CredentialLease(
+                    provider_ref=row.id,
+                    endpoint=row.endpoint,
+                    token="",  # Empty token for recovery safety
+                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+                )
+                for row in rows
+            ]
+
+    async def runs_in_status(self, statuses: list[RunStatus]) -> list[Run]:
+        async with AsyncSession(self.engine) as session:
+            rows = await session.scalars(
+                select(RunRow).where(RunRow.status.in_(statuses))
+            )
+            return [
+                Run(
+                    row.id,
+                    row.thread_id,
+                    row.status,
+                    row.request_hash,
+                    row.error_code,
+                    row.started_at.replace(tzinfo=timezone.utc) if row.started_at and row.started_at.tzinfo is None else row.started_at
+                )
+                for row in rows
+            ]
 
     async def create_interrupt(
         self,

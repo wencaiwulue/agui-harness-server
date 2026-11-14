@@ -39,6 +39,7 @@ class RunRow(Base):
     request_hash = Column(String, nullable=False)
     error_code = Column(String, nullable=True)
     created_at = Column(DateTime, nullable=False, server_default=func.now())
+    started_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
 
