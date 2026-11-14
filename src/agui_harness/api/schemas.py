@@ -1,10 +1,17 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class ForwardedProps(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    engine: str
+    workspace: str
+    model: str | None = None
+
+
 class RunAgentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     threadId: str
     runId: str
     messages: list[dict]
-    forwardedProps: dict = Field(default_factory=dict)
+    forwardedProps: ForwardedProps
     resume: list[dict] | None = None
