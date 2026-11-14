@@ -2,6 +2,8 @@
 from __future__ import annotations
 import hmac
 import json
+import os
+from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from agui_harness.domain import StartRunCommand
@@ -24,12 +26,12 @@ def create_runner_app(token: str, driver, spec=None) -> FastAPI:
         return await call_next(request)
 
     @app.get("/healthz")
-    async def health():
+    async def health() -> dict[str, str]:
         """Health check endpoint."""
         return {"status": "ok"}
 
-    @app.post("/internal/runs")
-    async def start(command: dict):
+    @app.post("/internal/runs", response_model=None)
+    async def start(command: dict[str, Any]) -> StreamingResponse:
         """Start a run and stream NDJSON events."""
         async def events():
             async for event in service.start(StartRunCommand(**command)):
@@ -37,24 +39,52 @@ def create_runner_app(token: str, driver, spec=None) -> FastAPI:
 
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
-    @app.post("/internal/runs/{run_id}/approvals")
-    async def approvals(run_id: str, decisions: list[dict]):
+    @app.post("/internal/runs/{run_id}/approvals", response_model=None)
+    async def approvals(run_id: str, decisions: list[dict]) -> StreamingResponse | JSONResponse:
         """Resolve an approval and stream NDJSON events."""
+        if run_id not in service.paused_runs:
+            return JSONResponse({"error": "run is not paused"}, status_code=409)
+
         async def events():
             async for event in service.resolve(run_id, decisions):
                 yield json.dumps({"kind": event.kind, "payload": event.payload}, separators=(",", ":")) + "\n"
 
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
+    @app.post("/internal/runs/{run_id}/cancel", response_model=None)
+    async def cancel(run_id: str) -> JSONResponse:
+        """Cancel a run."""
+        await service.cancel(run_id)
+        return JSONResponse({"status": "cancelled"}, status_code=200)
+
     return app
+
+
+def _validate_env() -> None:
+    """Validate required environment variables are present."""
+    required = [
+        "AH_THREAD_ID",
+        "AH_USER_ID",
+        "AH_ENGINE",
+        "AH_WORKSPACE_PATH",
+        "AH_HOME_PATH",
+        "AH_PVC_NAME",
+        "UPSTREAM_BASE_URL",
+        "UPSTREAM_TOKEN",
+        "RUNNER_TOKEN",
+    ]
+    missing = [var for var in required if var not in os.environ]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
 
 
 if __name__ == "__main__":
     """Production entrypoint - reconstruct spec from environment."""
-    import os
     import uvicorn
     from datetime import datetime, timezone
     from agui_harness.domain import CredentialLease, Engine, SessionSpec
+
+    _validate_env()
 
     spec = SessionSpec(
         thread_id=os.environ["AH_THREAD_ID"],
