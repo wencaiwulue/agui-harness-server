@@ -89,13 +89,14 @@ class StateStore(ABC):
         home_path: str,
         pvc_name: str,
         model: str | None,
+        lease: CredentialLease,
     ) -> ExecutionSession:
         """Create an execution session record."""
         pass
 
     @abstractmethod
     async def complete_execution_session(self, session_id: str) -> None:
-        """Mark execution session as cleaned up."""
+        """Mark execution session as cleaned up. Raises HarnessError(404) if not found."""
         pass
 
     @abstractmethod
@@ -107,7 +108,7 @@ class StateStore(ABC):
 
     @abstractmethod
     async def revoke_lease(self, lease_id: str) -> None:
-        """Revoke a credential lease."""
+        """Revoke a credential lease. Raises HarnessError(404) if not found."""
         pass
 
     @abstractmethod

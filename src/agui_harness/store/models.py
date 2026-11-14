@@ -8,7 +8,6 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import declarative_base
@@ -42,7 +41,6 @@ class RunRow(Base):
     created_at = Column(DateTime, nullable=False, server_default=func.now())
     updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
-    __table_args__ = (UniqueConstraint("id", "request_hash", name="uix_run_id_hash"),)
 
 
 class EventRow(Base):
@@ -78,7 +76,6 @@ class ExecutionSessionRow(Base):
     backend_ref = Column(String, nullable=False)
     native_session_ref = Column(String, nullable=True)
     runner_url = Column(String, nullable=False)
-    runner_token = Column(String, nullable=False)
     thread_id = Column(String, nullable=False)
     user_id = Column(String, nullable=False, index=True)
     engine = Column(Enum(Engine), nullable=False)

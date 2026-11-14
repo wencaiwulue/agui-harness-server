@@ -167,6 +167,7 @@ class SQLiteStore(StateStore):
         home_path: str,
         pvc_name: str,
         model: str | None,
+        lease: CredentialLease,
     ) -> ExecutionSession:
         async with AsyncSession(self.engine) as session:
             async with session.begin():
@@ -175,7 +176,6 @@ class SQLiteStore(StateStore):
                     backend_ref=backend_ref,
                     native_session_ref=native_session_ref,
                     runner_url=runner_url,
-                    runner_token=runner_token,
                     thread_id=thread_id,
                     user_id=user_id,
                     engine=engine,
@@ -186,13 +186,6 @@ class SQLiteStore(StateStore):
                     cleaned_up=0,
                 )
                 session.add(row)
-                # Create a dummy lease for the SessionSpec
-                dummy_lease = CredentialLease(
-                    provider_ref="dummy",
-                    endpoint="dummy",
-                    token="dummy",
-                    expires_at=datetime.now(),
-                )
                 spec = SessionSpec(
                     thread_id=row.thread_id,
                     user_id=row.user_id,
@@ -201,7 +194,7 @@ class SQLiteStore(StateStore):
                     home_path=row.home_path,
                     pvc_name=row.pvc_name,
                     model=row.model,
-                    lease=dummy_lease,
+                    lease=lease,
                     native_session_ref=row.native_session_ref,
                 )
                 return ExecutionSession(
@@ -209,18 +202,17 @@ class SQLiteStore(StateStore):
                     backend_ref=row.backend_ref,
                     native_session_ref=row.native_session_ref,
                     runner_url=row.runner_url,
-                    runner_token=row.runner_token,
+                    runner_token=runner_token,
                     spec=spec,
                 )
 
     async def complete_execution_session(self, session_id: str) -> None:
         async with AsyncSession(self.engine) as session:
             async with session.begin():
-                await session.execute(
-                    update(ExecutionSessionRow)
-                    .where(ExecutionSessionRow.id == session_id)
-                    .values(cleaned_up=1)
-                )
+                row = await session.get(ExecutionSessionRow, session_id)
+                if row is None:
+                    raise HarnessError("NOT_FOUND", "Execution session not found", 404)
+                row.cleaned_up = 1
 
     async def create_lease(
         self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime
@@ -239,11 +231,10 @@ class SQLiteStore(StateStore):
     async def revoke_lease(self, lease_id: str) -> None:
         async with AsyncSession(self.engine) as session:
             async with session.begin():
-                await session.execute(
-                    update(CredentialLeaseRow)
-                    .where(CredentialLeaseRow.id == lease_id)
-                    .values(revoked=1)
-                )
+                row = await session.get(CredentialLeaseRow, lease_id)
+                if row is None:
+                    raise HarnessError("NOT_FOUND", "Credential lease not found", 404)
+                row.revoked = 1
 
     async def active_leases(self) -> list[str]:
         async with AsyncSession(self.engine) as session:
