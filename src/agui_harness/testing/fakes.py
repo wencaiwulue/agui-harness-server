@@ -1,0 +1,45 @@
+from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec, CredentialLease
+
+
+class FakeExecutionBackend:
+    def __init__(self, events=None):
+        self.events = events or [EngineEvent("text_delta", {"text": "hello"}), EngineEvent("completed")]
+        self.close_calls = 0
+        self.start_calls = 0
+        self.session = None
+        self.sessions = []
+
+    def capabilities(self):
+        return {Capability.STREAMING, Capability.CANCELLATION}
+
+    async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
+        self.session = ExecutionSession("exec-1", "pod-1", spec.thread_id, "http://runner", "runner-token", spec)
+        self.sessions.append(self.session)
+        return self.session
+
+    async def start_run(self, session, command):
+        self.start_calls += 1
+        for event in self.events:
+            yield event
+
+    async def resume_run(self, session, run_id, decisions):
+        yield EngineEvent("tool_result", {"id": "tc1", "content": "approved"})
+        yield EngineEvent("completed")
+
+    async def cancel_run(self, session, run_id):
+        return None
+
+    async def close(self, session):
+        self.close_calls += 1
+
+
+class FakeCredentialBroker:
+    def __init__(self):
+        self.revoke_calls = 0
+
+    async def issue(self, scope):
+        from datetime import datetime, timedelta, timezone
+        return CredentialLease("fake-lease", "http://litellm", "virtual-token", datetime.now(timezone.utc) + timedelta(minutes=15))
+
+    async def revoke(self, lease):
+        self.revoke_calls += 1
