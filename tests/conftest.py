@@ -1,8 +1,66 @@
 import pytest
 import pytest_asyncio
+import asyncio
 from fastapi.testclient import TestClient
 from agui_harness.store.sqlite import SQLiteStore
 from agui_harness.config import Settings
+
+
+class FakeClaudeClient:
+    def __init__(self):
+        self.options = {"setting_sources": [], "strict_mcp_config": True}
+        self.permission_results = []
+        self._can_use_tool = None
+        self._prompt = None
+        self._query_started = asyncio.Event()
+        self._permission_called = asyncio.Event()
+
+    async def connect(self):
+        pass
+
+    async def query(self, prompt):
+        self._prompt = prompt
+        self._query_started.set()
+
+    async def receive_response(self):
+        # Wait for query to be called first
+        await self._query_started.wait()
+
+        # Simulate a ToolUseBlock that triggers permission
+        if self._can_use_tool:
+            # Create a mock context with tool_use_id
+            class MockContext:
+                tool_use_id = "tool-use-1"
+
+            # Signal that we're about to call permission
+            self._permission_called.set()
+
+            # Call the permission callback - this will pause
+            result = await self._can_use_tool("test_tool", {"arg": "value"}, MockContext())
+            self.permission_results.append(result)
+
+        # Yield a completion event
+        class MockResultMessage:
+            type = "result"
+
+        yield MockResultMessage()
+
+    async def interrupt(self):
+        pass
+
+    async def disconnect(self):
+        pass
+
+
+@pytest.fixture
+def fake_claude_client():
+    return FakeClaudeClient()
+
+
+@pytest.fixture
+def claude_driver(fake_claude_client, session_spec):
+    from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
+    return ClaudeCodeDriver(session_spec, client=fake_claude_client)
 
 
 @pytest_asyncio.fixture
