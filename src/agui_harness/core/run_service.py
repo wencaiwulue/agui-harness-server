@@ -50,6 +50,14 @@ class RunService:
         workspace_name = request["forwardedProps"]["workspace"]
         model = request["forwardedProps"].get("model")
 
+        # Validate execution backend capabilities
+        from agui_harness.domain import Capability
+        capabilities = self.execution.capabilities()
+        if Capability.STREAMING not in capabilities:
+            raise HarnessError("INVALID_BACKEND", "Execution backend must support STREAMING", 500)
+        if Capability.CANCELLATION not in capabilities:
+            raise HarnessError("INVALID_BACKEND", "Execution backend must support CANCELLATION", 500)
+
         # Check for open interrupts before proceeding
         open_interrupts = await self.store.open_interrupts(thread_id)
         if open_interrupts:

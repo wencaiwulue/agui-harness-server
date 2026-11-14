@@ -57,15 +57,21 @@ class FakeExecutionBackend:
         # Track if we've emitted approval for a given thread
         self._approval_emitted = set()
         self._session_counter = 0
+        self.capabilities_called = False
+        # Track native session refs per thread
+        self._native_refs: dict[str, str] = {}
 
     def capabilities(self):
+        self.capabilities_called = True
         return {Capability.STREAMING, Capability.CANCELLATION}
 
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
         self._session_counter += 1
         session_id = f"exec-{self._session_counter}"
         pod_id = f"pod-{self._session_counter}"
-        self.session = ExecutionSession(session_id, pod_id, None, "http://runner", "runner-token", spec)
+        # Use existing native_session_ref if we have one for this thread
+        native_ref = self._native_refs.get(spec.thread_id)
+        self.session = ExecutionSession(session_id, pod_id, native_ref, "http://runner", "runner-token", spec)
         self.sessions.append(self.session)
         return self.session
 
@@ -73,10 +79,22 @@ class FakeExecutionBackend:
         self.start_calls += 1
         if self.raise_exception:
             raise self.raise_exception
+
+        # Check if the events already include a session_ref - if so, don't emit another
+        has_session_ref = any(e.kind == "session_ref" for e in self.events)
+
+        # Emit session_ref event if we don't have one for this thread yet and not already in events
+        if not has_session_ref and session.spec and session.spec.thread_id not in self._native_refs:
+            native_ref = f"native-session-{self._session_counter}"
+            self._native_refs[session.spec.thread_id] = native_ref
+            yield EngineEvent("session_ref", {"reference": native_ref})
+
         for event in self.events:
             yield event
 
     async def resume_run(self, session, run_id, decisions):
+        self.start_calls += 1  # Count resume calls too for verification
+
         if self.resume_events:
             for event in self.resume_events:
                 yield event

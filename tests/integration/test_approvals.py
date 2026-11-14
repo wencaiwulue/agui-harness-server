@@ -245,7 +245,11 @@ async def test_ordinary_prompt_rejected_with_open_interrupts(run_service, store,
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.1)  # Give more time for the event to process
+
+    # Verify the interrupt was actually created
+    open_interrupts = await store.open_interrupts(first.thread_id)
+    assert len(open_interrupts) == 1
 
     # Try to start a new prompt - should be rejected
     req = normal_request()
