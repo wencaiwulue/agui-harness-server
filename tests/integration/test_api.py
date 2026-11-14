@@ -123,16 +123,20 @@ def test_event_replay_last_event_id_takes_precedence_over_after(client):
 
 def test_production_factory_wiring():
     from agui_harness.api.app import create_app
+    from agui_harness.config import Settings
     # This should not raise NotImplementedError
-    # Note: We can't fully test without real adapters, but we test the wiring path
+    # Test that validation works
     try:
-        # This will fail when trying to import real adapters, but that's expected in test env
-        create_app()
+        # Test with valid settings
+        settings = Settings(litellm_master_key="test-key")
+        from agui_harness.core.bootstrap import build_services
+        build_services(settings)
     except NotImplementedError:
         assert False, "Production factory should not raise NotImplementedError"
-    except ImportError:
-        # Expected in test environment without real adapters
-        pass
+    except ValueError as e:
+        # We expect ValueError only when master key is missing
+        if "LiteLLM master key must be provided" not in str(e):
+            raise
 
 
 def test_sse_includes_heartbeat():
