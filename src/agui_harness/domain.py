@@ -1,0 +1,130 @@
+from __future__ import annotations
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any
+
+
+class Engine(str, Enum):
+    CLAUDE_CODE = "claude_code"
+    CODEX = "codex"
+
+
+class RunKind(str, Enum):
+    PROMPT = "prompt"
+    RESUME = "resume"
+
+
+class RunStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    INTERRUPTED = "interrupted"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class InterruptStatus(str, Enum):
+    OPEN = "open"
+    RESOLVED = "resolved"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+    INVALIDATED = "invalidated"
+
+
+class Capability(str, Enum):
+    STREAMING = "STREAMING"
+    CANCELLATION = "CANCELLATION"
+    SNAPSHOT_RESUME = "SNAPSHOT_RESUME"
+
+
+@dataclass(frozen=True)
+class CredentialLease:
+    provider_ref: str
+    endpoint: str
+    token: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class SessionSpec:
+    thread_id: str
+    user_id: str
+    engine: Engine
+    workspace_path: str
+    home_path: str
+    pvc_name: str
+    model: str | None
+    lease: CredentialLease
+    native_session_ref: str | None = None
+
+
+@dataclass(frozen=True)
+class ExecutionSession:
+    id: str
+    backend_ref: str
+    native_session_ref: str | None
+    runner_url: str
+    runner_token: str
+    spec: SessionSpec
+
+
+@dataclass(frozen=True)
+class StartRunCommand:
+    run_id: str
+    prompt: str
+    native_session_ref: str | None = None
+
+
+@dataclass(frozen=True)
+class ApprovalDecision:
+    interrupt_id: str
+    status: str
+    approved: bool | None = None
+    message: str | None = None
+
+
+@dataclass(frozen=True)
+class EngineEvent:
+    kind: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class StoredEvent:
+    seq: int
+    thread_id: str
+    run_id: str
+    type: str
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Thread:
+    id: str
+    user_id: str
+    workspace_id: str
+    engine: Engine
+    model: str | None
+
+
+@dataclass(frozen=True)
+class Run:
+    id: str
+    thread_id: str
+    status: RunStatus
+    request_hash: str
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class InterruptRecord:
+    id: str
+    thread_id: str
+    origin_run_id: str
+    tool_call_id: str
+    engine_ref: str
+    request: dict[str, Any]
+    response: dict[str, Any] | None
+    status: InterruptStatus
+    expires_at: datetime
