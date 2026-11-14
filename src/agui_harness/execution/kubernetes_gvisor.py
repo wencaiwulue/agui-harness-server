@@ -4,12 +4,25 @@ import asyncio
 import json
 import logging
 import secrets
-from typing import AsyncIterator
+from typing import AsyncIterator, Any
 from kubernetes import client
 import httpx
 from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec
 
 logger = logging.getLogger(__name__)
+
+
+def _is_not_found(error: Exception) -> bool:
+    """Check if an error is a genuine 404 Not Found."""
+    # Check for Kubernetes client ApiException
+    if hasattr(error, 'status'):
+        return error.status == 404
+    # Check for httpx.HTTPStatusError
+    if hasattr(error, 'response') and hasattr(error.response, 'status_code'):
+        return error.response.status_code == 404
+    # Check for string hints from fake client (for testing)
+    error_str = str(error)
+    return "404" in error_str or "NotFound" in error_str
 
 
 class KubernetesGVisorBackend:
@@ -58,6 +71,10 @@ class KubernetesGVisorBackend:
 
     def pod_for(self, spec: SessionSpec, name: str, secret_name: str) -> client.V1Pod:
         """Create a Pod specification for the given session."""
+        # Validate lease before use
+        if not spec.lease:
+            raise ValueError("SessionSpec must have a valid lease")
+
         return client.V1Pod(
             metadata=client.V1ObjectMeta(
                 name=name,
@@ -106,7 +123,7 @@ class KubernetesGVisorBackend:
                                     )
                                 )
                             ),
-                            client.V1EnvVar(name="UPSTREAM_BASE_URL", value=spec.lease.endpoint if spec.lease else ""),
+                            client.V1EnvVar(name="UPSTREAM_BASE_URL", value=spec.lease.endpoint),
                             client.V1EnvVar(name="AH_THREAD_ID", value=spec.thread_id),
                             client.V1EnvVar(name="AH_USER_ID", value=spec.user_id),
                             client.V1EnvVar(name="AH_ENGINE", value=spec.engine.value),
@@ -152,6 +169,7 @@ class KubernetesGVisorBackend:
                 async with httpx.AsyncClient(timeout=5.0) as client_http:
                     # /healthz doesn't require auth per tests
                     response = await client_http.get(f"{runner_url}/healthz")
+                    response.raise_for_status()
                     if response.status_code == 200:
                         return
                     # Don't log response body
@@ -169,131 +187,145 @@ class KubernetesGVisorBackend:
         logger.warning(timeout_msg)
         raise RuntimeError("EXECUTION_LOST")
 
+    async def _stream_ndjson_events(
+        self,
+        url: str,
+        json_payload: Any,
+        runner_token: str
+    ) -> AsyncIterator[EngineEvent]:
+        """Shared NDJSON streaming with proper error mapping."""
+        received_approval_request = False
+
+        try:
+            async with httpx.AsyncClient(timeout=None) as client_http:
+                async with client_http.stream(
+                    "POST",
+                    url,
+                    json=json_payload,
+                    headers={"Authorization": f"Bearer {runner_token}"}
+                ) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        if line:
+                            data = json.loads(line)
+                            event = EngineEvent(data["kind"], data.get("payload", {}))
+                            yield event
+                            # Only set marker when actual approval_requested is received
+                            if event.kind == "approval_requested":
+                                received_approval_request = True
+        except (httpx.HTTPError, json.JSONDecodeError) as e:
+            if received_approval_request:
+                yield EngineEvent("error", {"error_code": "EXECUTION_UNKNOWN"})
+            else:
+                yield EngineEvent("error", {"error_code": "EXECUTION_LOST"})
+
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
         """Ensure a session is running, creating Pod and Secret if needed."""
+        # Validate lease upfront
+        if not spec.lease:
+            raise ValueError("SessionSpec must have a valid lease")
+
         session_id = f"session-{secrets.token_hex(8)}"
         pod_name = f"runner-{spec.thread_id}-{secrets.token_hex(4)}"
         secret_name = f"{pod_name}-credentials"
 
         # Generate tokens
         runner_token = secrets.token_urlsafe(32)
-        upstream_token = spec.lease.token if spec.lease else ""
+        upstream_token = spec.lease.token
 
-        # Create Secret first
-        secret = self.secret_for(spec, secret_name, runner_token, upstream_token)
-        self.k8s.create_namespaced_secret(self.namespace, secret)
-
-        # Create Pod
-        pod = self.pod_for(spec, pod_name, secret_name)
-        self.k8s.create_namespaced_pod(self.namespace, pod)
-
-        runner_url = f"http://{pod_name}:8080"
+        secret_created = False
+        pod_created = False
 
         try:
-            await self._wait_for_readiness(runner_url)
-        except RuntimeError:
-            # Clean up on readiness failure
-            try:
-                await self._close_resources(pod_name, secret_name)
-            except Exception:
-                logger.warning("Cleanup failed after readiness timeout")
-            raise
+            # Create Secret first
+            secret = self.secret_for(spec, secret_name, runner_token, upstream_token)
+            self.k8s.create_namespaced_secret(self.namespace, secret)
+            secret_created = True
 
-        return ExecutionSession(
-            id=session_id,
-            backend_ref=pod_name,
-            native_session_ref=spec.native_session_ref,
-            runner_url=runner_url,
-            runner_token=runner_token,
-            spec=spec
-        )
+            # Create Pod
+            pod = self.pod_for(spec, pod_name, secret_name)
+            self.k8s.create_namespaced_pod(self.namespace, pod)
+            pod_created = True
+
+            runner_url = f"http://{pod_name}:8080"
+
+            await self._wait_for_readiness(runner_url)
+
+            return ExecutionSession(
+                id=session_id,
+                backend_ref=pod_name,
+                native_session_ref=spec.native_session_ref,
+                runner_url=runner_url,
+                runner_token=runner_token,
+                spec=spec
+            )
+        except Exception:
+            # Clean up anything that was created
+            try:
+                if pod_created:
+                    try:
+                        self.k8s.delete_namespaced_pod(pod_name, self.namespace)
+                    except Exception as e:
+                        if not _is_not_found(e):
+                            logger.warning("Pod cleanup failed after partial creation: %s", type(e).__name__)
+                if secret_created:
+                    try:
+                        self.k8s.delete_namespaced_secret(secret_name, self.namespace)
+                    except Exception as e:
+                        if not _is_not_found(e):
+                            logger.warning("Secret cleanup failed after partial creation: %s", type(e).__name__)
+            except Exception:
+                # Don't let cleanup errors mask original error
+                pass
+            raise
 
     async def start_run(self, session: ExecutionSession, command) -> AsyncIterator[EngineEvent]:
         """Start a run and stream events from the runner."""
-        received_approval = False
-
-        try:
-            async with httpx.AsyncClient(timeout=None) as client_http:
-                async with client_http.stream(
-                    "POST",
-                    f"{session.runner_url}/internal/runs",
-                    json={
-                        "run_id": command.run_id,
-                        "prompt": command.prompt,
-                        "native_session_ref": command.native_session_ref
-                    },
-                    headers={"Authorization": f"Bearer {session.runner_token}"}
-                ) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if line:
-                            data = json.loads(line)
-                            event = EngineEvent(data["kind"], data.get("payload", {}))
-                            yield event
-                            if event.kind == "tool_call":
-                                received_approval = True
-        except (httpx.HTTPError, json.JSONDecodeError) as e:
-            if received_approval:
-                yield EngineEvent("error", {"error_code": "EXECUTION_UNKNOWN"})
-            else:
-                yield EngineEvent("error", {"error_code": "EXECUTION_LOST"})
+        url = f"{session.runner_url}/internal/runs"
+        payload = {
+            "run_id": command.run_id,
+            "prompt": command.prompt,
+            "native_session_ref": command.native_session_ref
+        }
+        async for event in self._stream_ndjson_events(url, payload, session.runner_token):
+            yield event
 
     async def resume_run(self, session: ExecutionSession, run_id: str, decisions) -> AsyncIterator[EngineEvent]:
         """Resume a run with approval decisions."""
-        received_approval = False
-
-        try:
-            async with httpx.AsyncClient(timeout=None) as client_http:
-                decisions_payload = [
-                    {
-                        "interrupt_id": d.interrupt_id,
-                        "status": d.status,
-                        "approved": d.approved,
-                        "message": d.message
-                    }
-                    for d in decisions
-                ]
-                async with client_http.stream(
-                    "POST",
-                    f"{session.runner_url}/internal/runs/{run_id}/approvals",
-                    json=decisions_payload,
-                    headers={"Authorization": f"Bearer {session.runner_token}"}
-                ) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if line:
-                            data = json.loads(line)
-                            event = EngineEvent(data["kind"], data.get("payload", {}))
-                            yield event
-                            if event.kind == "tool_call":
-                                received_approval = True
-        except (httpx.HTTPError, json.JSONDecodeError) as e:
-            if received_approval:
-                yield EngineEvent("error", {"error_code": "EXECUTION_UNKNOWN"})
-            else:
-                yield EngineEvent("error", {"error_code": "EXECUTION_LOST"})
+        url = f"{session.runner_url}/internal/runs/{run_id}/approvals"
+        payload = [
+            {
+                "interrupt_id": d.interrupt_id,
+                "status": d.status,
+                "approved": d.approved,
+                "message": d.message
+            }
+            for d in decisions
+        ]
+        async for event in self._stream_ndjson_events(url, payload, session.runner_token):
+            yield event
 
     async def cancel_run(self, session: ExecutionSession, run_id: str) -> None:
         """Cancel a running run."""
         try:
             async with httpx.AsyncClient(timeout=None) as client_http:
-                await client_http.post(
+                response = await client_http.post(
                     f"{session.runner_url}/internal/runs/{run_id}/cancel",
                     headers={"Authorization": f"Bearer {session.runner_token}"}
                 )
+                response.raise_for_status()
         except httpx.HTTPError as e:
-            # Don't fail cancellation, but log safely
-            logger.warning("Cancel failed: %s", type(e).__name__)
+            if not _is_not_found(e):
+                logger.warning("Cancel failed: %s", type(e).__name__)
+                raise
 
     async def _close_resources(self, pod_name: str, secret_name: str) -> None:
-        """Delete Pod and Secret, only ignoring 404s."""
+        """Delete Pod and Secret, only ignoring genuine 404s."""
         # Delete Pod
         try:
             self.k8s.delete_namespaced_pod(pod_name, self.namespace)
         except Exception as e:
-            # Check if it's a 404 - the fake tracks deletions but doesn't simulate errors
-            # In real Kubernetes client, we'd check status code
-            if "404" not in str(e) and "NotFound" not in str(e):
+            if not _is_not_found(e):
                 logger.warning("Pod deletion failed for %s: %s", pod_name, type(e).__name__)
                 raise
 
@@ -301,7 +333,7 @@ class KubernetesGVisorBackend:
         try:
             self.k8s.delete_namespaced_secret(secret_name, self.namespace)
         except Exception as e:
-            if "404" not in str(e) and "NotFound" not in str(e):
+            if not _is_not_found(e):
                 logger.warning("Secret deletion failed for %s: %s", secret_name, type(e).__name__)
                 raise
 

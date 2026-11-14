@@ -13,12 +13,18 @@ class FakeKubernetesClient:
         self.fail_secret_delete = False
         self.fail_pod_delete_code = None  # "404" or other
         self.fail_secret_delete_code = None  # "404" or other
+        self.fail_pod_create = False
+        self.fail_secret_create = False
 
     def create_namespaced_pod(self, namespace, body):
+        if self.fail_pod_create:
+            raise Exception("InternalError: pod creation failed")
         self.created_pods.append(body)
         return body
 
     def create_namespaced_secret(self, namespace, body):
+        if self.fail_secret_create:
+            raise Exception("InternalError: secret creation failed")
         self.created_secrets.append(body)
         return body
 
