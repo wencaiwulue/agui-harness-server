@@ -14,19 +14,31 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
     # Lazy imports to avoid circular dependencies
     from agui_harness.core.run_service import RunService
     from agui_harness.core.approval_service import ApprovalService
+    from agui_harness.core.recovery import RecoveryService
     from agui_harness.store.sqlite import SQLiteStore
     from agui_harness.credentials.litellm import LiteLLMCredentialBroker
+    from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
+    from agui_harness.workspace.pvc import PvcWorkspaceProvider
+    from kubernetes import client, config
 
     # Create real store and credentials
     store = SQLiteStore(settings.database_url)
     credentials = LiteLLMCredentialBroker(settings.litellm_base_url, settings.litellm_master_key)
 
-    # Execution and recovery will be wired in later tasks
-    execution = None
-    workspace_provider = None
-    recovery = None
+    # Load Kubernetes config
+    try:
+        config.load_incluster_config()
+    except config.ConfigException:
+        # Fall back to kubeconfig if not in cluster
+        config.load_kube_config()
 
+    # Create execution backend and workspace provider
+    execution = KubernetesGVisorBackend(client.CoreV1Api(), settings.k8s_namespace)
+    workspace_provider = PvcWorkspaceProvider(pvc_prefix=settings.pvc_prefix, named=settings.named_workspaces or {})
+
+    # Create services
     runs = RunService(store, execution, credentials, workspace_provider, settings)
     approvals = ApprovalService(store, runs, execution, credentials)
+    recovery = RecoveryService(store, execution, credentials)
 
     return runs, approvals, recovery

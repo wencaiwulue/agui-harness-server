@@ -165,6 +165,16 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
+    async def invalidate_all_open_interrupts(self) -> list[InterruptRecord]:
+        """Invalidate all OPEN interrupts across all threads. Return affected records."""
+        pass
+
+    @abstractmethod
+    async def runs_in_status(self, statuses: list[RunStatus]) -> list[Run]:
+        """Get all runs in the given statuses."""
+        pass
+
+    @abstractmethod
     async def active_execution_sessions(self) -> list[ExecutionSession]:
         """Get active (not cleaned up) execution sessions for restart recovery."""
         pass

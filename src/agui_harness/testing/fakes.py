@@ -90,10 +90,12 @@ class FakeExecutionBackend:
 class FakeCredentialBroker:
     def __init__(self):
         self.revoke_calls = 0
+        self._lease_counter = 0
 
     async def issue(self, scope):
         from datetime import datetime, timedelta, timezone
-        return CredentialLease("fake-lease", "http://litellm", "virtual-token", datetime.now(timezone.utc) + timedelta(minutes=15))
+        self._lease_counter += 1
+        return CredentialLease(f"fake-lease-{self._lease_counter}", "http://litellm", "virtual-token", datetime.now(timezone.utc) + timedelta(minutes=15))
 
     async def revoke(self, lease):
         self.revoke_calls += 1

@@ -15,3 +15,5 @@ class Settings(BaseSettings):
     litellm_base_url: str = "http://litellm:4000"
     litellm_master_key: str = ""
     engine_models: dict[str, list[str]] = {"claude_code": [], "codex": []}
+    pvc_prefix: str = "ah"
+    named_workspaces: dict[str, str] | None = None

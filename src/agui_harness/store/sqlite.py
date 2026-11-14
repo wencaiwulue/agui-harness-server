@@ -416,6 +416,22 @@ class SQLiteStore(StateStore):
             update_values={"status": InterruptStatus.INVALIDATED},
         )
 
+    async def invalidate_all_open_interrupts(self) -> list[InterruptRecord]:
+        return await self._update_interrupts_with_predicate(
+            select_predicate=(InterruptRow.status == InterruptStatus.OPEN,),
+            update_values={"status": InterruptStatus.INVALIDATED},
+        )
+
+    async def runs_in_status(self, statuses: list[RunStatus]) -> list[Run]:
+        async with AsyncSession(self.engine) as session:
+            rows = await session.scalars(
+                select(RunRow).where(RunRow.status.in_(statuses))
+            )
+            return [
+                Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code)
+                for row in rows
+            ]
+
     async def update_native_session_ref(self, session_id: str, native_session_ref: str) -> None:
         async with AsyncSession(self.engine) as session:
             async with session.begin():

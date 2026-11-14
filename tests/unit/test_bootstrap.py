@@ -12,7 +12,9 @@ def test_build_services_raises_value_error_when_litellm_master_key_empty():
 def test_build_services_creates_real_store_and_credentials_with_valid_settings():
     settings = Settings(
         database_url="sqlite+aiosqlite:///:memory:",
-        litellm_master_key="test-master-key"
+        litellm_master_key="test-master-key",
+        pvc_prefix="ah",
+        named_workspaces={}
     )
     runs, approvals, recovery = build_services(settings)
 
@@ -28,7 +30,12 @@ def test_build_services_creates_real_store_and_credentials_with_valid_settings()
     assert runs.credentials.master_key == "test-master-key"
     assert runs.credentials.base_url == settings.litellm_base_url
 
-    # Verify other components are None for now (per task instruction)
-    assert runs.execution is None
-    assert approvals.execution is None
-    assert recovery is None
+    # Verify execution backend is created
+    from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
+    assert isinstance(runs.execution, KubernetesGVisorBackend)
+    assert isinstance(approvals.execution, KubernetesGVisorBackend)
+    assert runs.execution is approvals.execution
+
+    # Verify recovery service is created
+    from agui_harness.core.recovery import RecoveryService
+    assert isinstance(recovery, RecoveryService)

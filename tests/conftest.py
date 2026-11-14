@@ -92,3 +92,9 @@ def backend():
 
     with patch.object(backend, '_wait_for_readiness', side_effect=mock_wait_for_readiness):
         yield backend
+
+
+@pytest.fixture
+def recovery(store, fake_execution, fake_credentials):
+    from agui_harness.core.recovery import RecoveryService
+    return RecoveryService(store, fake_execution, fake_credentials)

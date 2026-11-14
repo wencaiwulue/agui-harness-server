@@ -1,7 +1,22 @@
 import uuid
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from agui_harness.errors import HarnessError
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: Reconcile state and start background tasks
+    if app.state.recovery:
+        await app.state.recovery.reconcile()
+        await app.state.recovery.start_background_tasks()
+
+    yield
+
+    # Shutdown: Stop background tasks
+    if app.state.recovery:
+        await app.state.recovery.stop_background_tasks()
 
 
 def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
@@ -12,7 +27,7 @@ def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
         settings = Settings()
         runs, approvals, recovery = build_services(settings)
 
-    app = FastAPI()
+    app = FastAPI(lifespan=lifespan)
     app.state.runs = runs
     app.state.approvals = approvals
     app.state.recovery = recovery
