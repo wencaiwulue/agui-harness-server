@@ -1,0 +1,390 @@
+"""Codex app-server harness driver implementation.
+
+Integrates with Codex CLI's JSON-RPC app-server protocol for AI execution.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+from typing import Any, AsyncIterator
+
+from agui_harness.domain import EngineEvent, ApprovalDecision
+from agui_harness.runner.drivers.base import BaseDriver
+
+
+class JsonRpcProcess:
+    """Manages the Codex JSON-RPC process lifecycle and communication."""
+
+    def __init__(self, spec):
+        """Initialize with session spec."""
+        self.spec = spec
+        self._process: asyncio.subprocess.Process | None = None
+        self._pending_requests: dict[str, asyncio.Future] = {}
+        self._next_id = 1
+        self._reader_task: asyncio.Task | None = None
+        self._notification_queue: asyncio.Queue[dict] = asyncio.Queue()
+
+    async def start(self) -> None:
+        """Start the Codex app-server process."""
+        # Build environment
+        env = os.environ.copy()
+        if self.spec and self.spec.home_path:
+            env["CODEX_HOME"] = os.path.join(self.spec.home_path, ".codex")
+        if self.spec and self.spec.lease:
+            env["OPENAI_API_KEY"] = self.spec.lease.token
+
+        # Start the process
+        self._process = await asyncio.create_subprocess_exec(
+            "codex", "app-server", "--stdio",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+
+        # Start the reader task
+        self._reader_task = asyncio.create_task(self._read_stdout())
+
+    async def _read_stdout(self) -> None:
+        """Read and parse JSON-RPC messages from stdout."""
+        try:
+            while self._process and self._process.stdout:
+                line_bytes = await self._process.stdout.readline()
+                if not line_bytes:
+                    break
+
+                line = line_bytes.decode("utf-8").strip()
+                if not line:
+                    continue
+
+                try:
+                    message = json.loads(line)
+                    await self._handle_message(message)
+                except json.JSONDecodeError:
+                    # Ignore invalid JSON lines
+                    pass
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            # We don't want to crash the whole driver on read errors
+            pass
+
+    async def _handle_message(self, message: dict) -> None:
+        """Handle an incoming JSON-RPC message."""
+        if "id" in message and message["id"] in self._pending_requests:
+            # This is a response to a request we made
+            future = self._pending_requests.pop(message["id"])
+            if "result" in message:
+                future.set_result(message["result"])
+            elif "error" in message:
+                future.set_exception(Exception(message["error"]))
+        elif "method" in message:
+            # This is a notification
+            await self._notification_queue.put(message)
+
+    async def request(self, method: str, params: dict) -> Any:
+        """Send a JSON-RPC request and wait for the response."""
+        request_id = self._next_id
+        self._next_id += 1
+
+        request = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        }
+
+        future = asyncio.get_running_loop().create_future()
+        self._pending_requests[request_id] = future
+
+        if self._process and self._process.stdin:
+            self._process.stdin.write(json.dumps(request).encode("utf-8") + b"\n")
+            await self._process.stdin.drain()
+
+        return await future
+
+    async def notify(self, method: str, params: dict) -> None:
+        """Send a JSON-RPC notification (no response expected)."""
+        notification = {
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        }
+
+        if self._process and self._process.stdin:
+            self._process.stdin.write(json.dumps(notification).encode("utf-8") + b"\n")
+            await self._process.stdin.drain()
+
+    async def respond(self, request_id: str, result: dict) -> None:
+        """Send a JSON-RPC response to an incoming request."""
+        response = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": result,
+        }
+
+        if self._process and self._process.stdin:
+            self._process.stdin.write(json.dumps(response).encode("utf-8") + b"\n")
+            await self._process.stdin.drain()
+
+    async def read_notifications(self) -> AsyncIterator[dict]:
+        """Async iterator for reading notifications."""
+        while True:
+            notification = await self._notification_queue.get()
+            yield notification
+
+    async def cancel(self) -> None:
+        """Cancel the process and clean up."""
+        if self._reader_task and not self._reader_task.done():
+            self._reader_task.cancel()
+            try:
+                await asyncio.wait_for(self._reader_task, timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+
+        if self._process:
+            # Try to terminate the process group
+            try:
+                if hasattr(os, "getpgid") and hasattr(os, "killpg"):
+                    pgid = os.getpgid(self._process.pid)
+                    os.killpg(pgid, 15)  # SIGTERM
+            except (OSError, ProcessLookupError):
+                pass
+
+            # Wait for it to exit
+            try:
+                await asyncio.wait_for(self._process.wait(), timeout=10.0)
+            except asyncio.TimeoutError:
+                # Force kill if needed
+                try:
+                    if hasattr(os, "getpgid") and hasattr(os, "killpg"):
+                        pgid = os.getpgid(self._process.pid)
+                        os.killpg(pgid, 9)  # SIGKILL
+                except (OSError, ProcessLookupError):
+                    self._process.kill()
+
+    async def close(self) -> None:
+        """Close the process and clean up all resources."""
+        await self.cancel()
+
+        # Fail all pending requests
+        for future in list(self._pending_requests.values()):
+            if not future.done():
+                future.set_exception(Exception("Process closed"))
+
+
+class CodexDriver(BaseDriver):
+    """Harness driver that integrates with Codex app-server JSON-RPC protocol."""
+
+    def __init__(self, spec=None, rpc=None):
+        """Initialize the driver with optional spec and RPC client (for testing)."""
+        self.spec = spec
+        self.rpc = rpc
+        self.native_session_ref = spec.native_session_ref if spec else None
+        self.pending: dict[str, str] = {}  # Maps interrupt_id to JSON-RPC request_id
+        self.queue: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
+        self.thread_id: str | None = None
+        self.turn_id: str | None = None
+        self._reader_task: asyncio.Task | None = None
+
+    async def start_session(self, spec) -> None:
+        """Start a session with the given spec."""
+        self.spec = spec
+        self.native_session_ref = spec.native_session_ref
+        if self.rpc is None:
+            self.rpc = JsonRpcProcess(spec)
+            await self.rpc.start()
+
+    def provider_config(self) -> dict:
+        """Build provider configuration from the session spec."""
+        if not self.spec or not self.spec.lease:
+            return {}
+
+        return {
+            "model_providers": {
+                "openai": {
+                    "name": "OpenAI",
+                    "base_url": self.spec.lease.endpoint,
+                    "env_key": "OPENAI_API_KEY",
+                    "wire_api": "chat",
+                }
+            }
+        }
+
+    async def start_turn(self, command) -> AsyncIterator[EngineEvent]:
+        """Start a turn with the given command and yield events."""
+        if not self.rpc:
+            await self.start_session(self.spec)
+
+        # Update native session ref from command if provided
+        if command.native_session_ref:
+            self.native_session_ref = command.native_session_ref
+
+        # Initialize protocol
+        await self.rpc.request("initialize", {
+            "clientInfo": {"name": "agui-harness", "version": "0.1.0"},
+            "capabilities": {"experimentalApi": False},
+        })
+        await self.rpc.notify("initialized", {})
+
+        # Start or resume thread
+        if self.native_session_ref:
+            response = await self.rpc.request("thread/resume", {
+                "threadId": self.native_session_ref,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "sandbox": "workspace-write",
+                "cwd": self.spec.workspace_path if self.spec else None,
+            })
+        else:
+            response = await self.rpc.request("thread/start", {
+                "model": self.spec.model if self.spec else None,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "sandbox": "workspace-write",
+                "cwd": self.spec.workspace_path if self.spec else None,
+                "config": self.provider_config(),
+            })
+
+        self.thread_id = response["thread"]["id"]
+        self.native_session_ref = self.thread_id
+
+        # Start turn
+        turn_response = await self.rpc.request("turn/start", {
+            "threadId": self.thread_id,
+            "input": [{"type": "text", "text": command.prompt}],
+            "approvalPolicy": "on-request",
+            "sandboxPolicy": {
+                "type": "workspaceWrite",
+                "writableRoots": [self.spec.workspace_path] if self.spec else [],
+            },
+        })
+        self.turn_id = turn_response["turn"]["id"]
+
+        # Start the reader task to process notifications
+        self._reader_task = asyncio.create_task(self._process_notifications())
+
+        # Yield events from the queue
+        while True:
+            event = await self.queue.get()
+            if event is None:
+                break
+            yield event
+
+    async def _process_notifications(self) -> None:
+        """Process incoming JSON-RPC notifications and convert to EngineEvents."""
+        try:
+            if self.rpc:
+                async for notification in self.rpc.read_notifications():
+                    await self._convert_notification(notification)
+        finally:
+            await self.queue.put(None)
+
+    async def _convert_notification(self, notification: dict) -> None:
+        """Convert a JSON-RPC notification to EngineEvents."""
+        method = notification.get("method", "")
+        params = notification.get("params", {})
+
+        if method == "item/agentMessage/delta":
+            # Text delta from the agent
+            text = params.get("text", "")
+            if text:
+                await self.queue.put(EngineEvent("text_delta", {"text": text}))
+
+        elif method == "item/started":
+            # Tool call started
+            item = params.get("item", {})
+            if item.get("type") == "tool_call":
+                await self.queue.put(EngineEvent("tool_call", {
+                    "id": item.get("id"),
+                    "name": item.get("name"),
+                    "input": item.get("input", {}),
+                }))
+
+        elif method == "item/completed":
+            # Tool call completed
+            item = params.get("item", {})
+            if item.get("type") == "tool_call":
+                await self.queue.put(EngineEvent("tool_result", {
+                    "id": item.get("id"),
+                    "content": item.get("output", ""),
+                    "is_error": item.get("is_error", False),
+                }))
+
+        elif method == "turn/completed":
+            # Turn completed successfully
+            await self.queue.put(EngineEvent("session_ref", {
+                "session_id": self.native_session_ref,
+            }))
+            await self.queue.put(EngineEvent("completed"))
+
+        elif method in ("commandExecution/request", "fileChange/request"):
+            # Approval request
+            request_id = params.get("id")
+            if request_id:
+                self.pending[request_id] = request_id
+                await self.queue.put(EngineEvent("approval_requested", {
+                    "interrupt_id": request_id,
+                    "engine_ref": request_id,
+                    "payload": params,
+                }))
+
+    async def resolve_approval(self, run_id: str, decisions) -> AsyncIterator[EngineEvent]:
+        """Resolve approval decisions and yield events."""
+        for decision in decisions:
+            interrupt_id = decision.interrupt_id
+            if interrupt_id not in self.pending:
+                continue
+
+            request_id = self.pending.pop(interrupt_id)
+
+            if decision.status == "cancelled":
+                # Cancel the whole turn
+                await self.rpc.respond(request_id, {"decision": "cancel"})
+                if self.thread_id and self.turn_id:
+                    await self.rpc.notify("turn/interrupt", {
+                        "threadId": self.thread_id,
+                        "turnId": self.turn_id,
+                    })
+            elif decision.approved:
+                await self.rpc.respond(request_id, {"decision": "accept"})
+            else:
+                await self.rpc.respond(request_id, {"decision": "decline"})
+
+        # Continue processing from the queue if reader is still active
+        if self._reader_task and not self._reader_task.done():
+            while True:
+                event = await self.queue.get()
+                if event is None:
+                    break
+                yield event
+
+    async def cancel(self, run_id: str) -> None:
+        """Cancel the specified run."""
+        if self.thread_id and self.turn_id and self.rpc:
+            await self.rpc.notify("turn/interrupt", {
+                "threadId": self.thread_id,
+                "turnId": self.turn_id,
+            })
+
+        # Clear pending approvals
+        self.pending.clear()
+
+    async def close(self) -> None:
+        """Close the driver and clean up resources."""
+        # Cancel the reader task if it's running
+        if self._reader_task and not self._reader_task.done():
+            self._reader_task.cancel()
+            try:
+                await asyncio.wait_for(self._reader_task, timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+
+        # Clear pending approvals
+        self.pending.clear()
+
+        # Close the RPC process
+        if self.rpc:
+            await self.rpc.close()
