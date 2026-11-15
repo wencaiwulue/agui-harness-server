@@ -7,7 +7,10 @@ from agui_harness.errors import HarnessError
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Reconcile state and start background tasks
+    # Startup: Migrate database schema first, then reconcile and start tasks
+    if app.state.runs and hasattr(app.state.runs, 'store'):
+        await app.state.runs.store.migrate()
+
     if app.state.recovery:
         await app.state.recovery.reconcile()
         await app.state.recovery.start_background_tasks()
