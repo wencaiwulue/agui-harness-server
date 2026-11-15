@@ -388,12 +388,12 @@ class CodexDriver(BaseDriver):
         elif method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
             request_id = notification.get("id", params.get("id"))
             if request_id is not None:
-                interrupt_id = str(request_id)
+                interrupt_id = f"{self.thread_id}:{request_id}" if self.thread_id else str(request_id)
                 tool_call_id = params.get("itemId", interrupt_id)
                 self.pending[interrupt_id] = request_id
                 await self.queue.put(EngineEvent("approval_requested", {
                     "interrupt_id": interrupt_id,
-                    "engine_ref": interrupt_id,
+                    "engine_ref": str(request_id),
                     "tool_call": {
                         "id": tool_call_id,
                         "name": "exec_command" if method.startswith("item/commandExecution/") else "file_change",

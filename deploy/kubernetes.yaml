@@ -124,9 +124,12 @@ spec:
   - to:
     - podSelector: {matchLabels: {app: agui-harness-runner}}
     - podSelector: {matchLabels: {app: litellm}}
-  # Service DNAT can rewrite the API destination to a node endpoint before policy enforcement.
+  # Service DNAT can rewrite the API destination to a private node endpoint.
   - to:
-    - ipBlock: {cidr: 0.0.0.0/0}
+    - ipBlock: {cidr: 10.0.0.0/8}
+    - ipBlock: {cidr: 172.16.0.0/12}
+    - ipBlock: {cidr: 192.168.0.0/16}
+    - ipBlock: {cidr: 100.64.0.0/10}
     ports: [{port: 443}, {port: 6443}]
   - to:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}

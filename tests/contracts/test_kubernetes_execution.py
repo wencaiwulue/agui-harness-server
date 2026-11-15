@@ -39,6 +39,9 @@ async def test_secret_only_contains_needed_tokens(backend, session_spec):
     # The official client must be able to serialize the request body.
     serialized = client.ApiClient().sanitize_for_serialization(secret)
     json.dumps(serialized)
+    assert serialized["stringData"] == secret.string_data
+    assert all(isinstance(value, str) for value in serialized["stringData"].values())
+    assert serialized.get("data") is None
     # No other keys allowed
     assert len(secret.string_data) == 2
 

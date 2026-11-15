@@ -93,7 +93,13 @@ kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" port-forward deployment/agui-
 FORWARD_PID=$!
 
 # Wait for port forward to be ready
-sleep 5
+for _ in {1..30}; do
+  if env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy curl -fsS --max-time 2 http://127.0.0.1:18000/healthz >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy curl -fsS --max-time 2 http://127.0.0.1:18000/healthz >/dev/null
 
 echo "Running tests..."
 cd "$REPO_ROOT"

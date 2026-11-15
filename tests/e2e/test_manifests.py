@@ -57,8 +57,9 @@ def test_control_can_reach_kubernetes_api_after_service_nat():
         doc for doc in docs
         if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "agui-harness-control-allow"
     )
+    private_api_cidrs = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"}
     assert any(
-        any(peer.get("ipBlock", {}).get("cidr") == "0.0.0.0/0" for peer in rule.get("to", []))
+        {peer.get("ipBlock", {}).get("cidr") for peer in rule.get("to", [])} == private_api_cidrs
         and {port["port"] for port in rule.get("ports", [])} == {443, 6443}
         for rule in control_allow["spec"]["egress"]
     )

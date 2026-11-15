@@ -446,6 +446,25 @@ async def test_pending_mapping_is_interrupt_id_to_request_id(session_spec):
 
 
 @pytest.mark.asyncio
+async def test_approval_ids_are_scoped_by_codex_thread(codex_driver):
+    notification = {
+        "method": "item/commandExecution/requestApproval",
+        "id": 0,
+        "params": {"itemId": "call-1", "command": "echo hello"},
+    }
+    codex_driver.thread_id = "thread-a"
+    await codex_driver._convert_notification(notification)
+    codex_driver.thread_id = "thread-b"
+    await codex_driver._convert_notification(notification)
+
+    assert set(codex_driver.pending) == {"thread-a:0", "thread-b:0"}
+    first = await codex_driver.queue.get()
+    second = await codex_driver.queue.get()
+    assert first.payload["engine_ref"] == "0"
+    assert second.payload["engine_ref"] == "0"
+
+
+@pytest.mark.asyncio
 async def test_turn_completed_emits_native_session_reference(codex_driver):
     codex_driver.native_session_ref = "native-thread-1"
     await codex_driver._convert_notification({

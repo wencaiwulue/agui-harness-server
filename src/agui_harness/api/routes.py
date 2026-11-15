@@ -11,6 +11,12 @@ from agui_harness.errors import HarnessError
 router = APIRouter()
 
 
+def _heartbeat_interval(request: Request) -> float:
+    settings = getattr(request.app.state.runs, "settings", None)
+    value = getattr(settings, "sse_heartbeat_seconds", 15.0)
+    return value if isinstance(value, (int, float)) else 15.0
+
+
 @router.post("/v1/agui/runs")
 async def start_run(body: RunAgentInput, request: Request):
     user_id = current_user(request)
@@ -38,7 +44,7 @@ async def start_run(body: RunAgentInput, request: Request):
             yield SseEncoder.encode(event)
 
     async def body_stream():
-        async for chunk in with_sse_heartbeat(event_stream()):
+        async for chunk in with_sse_heartbeat(event_stream(), interval=_heartbeat_interval(request)):
             yield chunk
 
     return StreamingResponse(
@@ -97,7 +103,7 @@ async def get_events_stream(
             yield SseEncoder.encode(event)
 
     async def body_stream():
-        async for chunk in with_sse_heartbeat(event_stream()):
+        async for chunk in with_sse_heartbeat(event_stream(), interval=_heartbeat_interval(request)):
             yield chunk
 
     return StreamingResponse(
