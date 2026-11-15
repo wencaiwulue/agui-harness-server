@@ -118,7 +118,7 @@ class ApprovalService:
                 decision.get("payload"),
             )
 
-        self.runs.schedule_resume(run, session, domain_decisions)
+        self.runs.schedule_resume(run, session, domain_decisions, open_interrupts[0].origin_run_id)
         return run
 
     async def cancel(self, user_id: str, thread_id: str, run_id: str | None = None) -> None:

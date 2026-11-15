@@ -190,7 +190,7 @@ async def test_convert_item_agent_message_delta(codex_driver, fake_jsonrpc, sess
     notification = {
         "method": "item/agentMessage/delta",
         "params": {
-            "text": "Hello, world!",
+            "delta": "Hello, world!",
         },
     }
 
@@ -212,10 +212,10 @@ async def test_convert_item_started(codex_driver, fake_jsonrpc, session_spec):
         "method": "item/started",
         "params": {
             "item": {
-                "id": "tool-1",
-                "type": "tool_call",
-                "name": "test_tool",
-                "input": {"key": "value"},
+                "id": "call-1",
+                "type": "commandExecution",
+                "command": "/bin/sh -lc 'printf ok'",
+                "cwd": "/workspaces/default",
             },
         },
     }
@@ -224,9 +224,9 @@ async def test_convert_item_started(codex_driver, fake_jsonrpc, session_spec):
 
     event = await driver.queue.get()
     assert event.kind == "tool_call"
-    assert event.payload["id"] == "tool-1"
-    assert event.payload["name"] == "test_tool"
-    assert event.payload["input"] == {"key": "value"}
+    assert event.payload["id"] == "call-1"
+    assert event.payload["name"] == "exec_command"
+    assert event.payload["input"] == {"command": "/bin/sh -lc 'printf ok'", "cwd": "/workspaces/default"}
 
 
 @pytest.mark.asyncio
@@ -239,9 +239,10 @@ async def test_convert_item_completed(codex_driver, fake_jsonrpc, session_spec):
         "method": "item/completed",
         "params": {
             "item": {
-                "id": "tool-1",
-                "type": "tool_call",
-                "output": "tool output",
+                "id": "call-1",
+                "type": "commandExecution",
+                "aggregatedOutput": "tool output",
+                "exitCode": 0,
             },
         },
     }
@@ -250,7 +251,7 @@ async def test_convert_item_completed(codex_driver, fake_jsonrpc, session_spec):
 
     event = await driver.queue.get()
     assert event.kind == "tool_result"
-    assert event.payload["id"] == "tool-1"
+    assert event.payload["id"] == "call-1"
     assert event.payload["content"] == "tool output"
     assert event.payload["is_error"] is False
 
@@ -262,9 +263,10 @@ async def test_convert_file_change_request(codex_driver, fake_jsonrpc, session_s
     driver = CodexDriver(session_spec, rpc=fake_jsonrpc)
 
     notification = {
-        "method": "fileChange/request",
+        "method": "item/fileChange/requestApproval",
+        "id": 0,
         "params": {
-            "id": "file-change-1",
+            "itemId": "file-change-1",
             "path": "/test/file.txt",
             "action": "write",
         },
@@ -274,10 +276,11 @@ async def test_convert_file_change_request(codex_driver, fake_jsonrpc, session_s
 
     event = await driver.queue.get()
     assert event.kind == "approval_requested"
-    assert event.payload["engine_ref"] == "file-change-1"
+    assert event.payload["engine_ref"] == "0"
+    assert event.payload["tool_call"]["id"] == "file-change-1"
     # The pending should have the request ID mapped as interrupt_id → JSON-RPC request_id
-    assert "file-change-1" in driver.pending
-    assert driver.pending["file-change-1"] == "file-change-1"
+    assert "0" in driver.pending
+    assert driver.pending["0"] == 0
 
 
 @pytest.mark.asyncio
@@ -309,8 +312,10 @@ async def test_thread_resume_when_native_session_ref_exists(session_spec):
 
     # For simplicity, we'll just verify the provider_config builds correctly
     config = driver.provider_config()
-    assert "model_providers" in config
-    assert "openai" in config["model_providers"]
+    assert config["model_provider"] == "openai-custom"
+    provider = config["model_providers"]["openai-custom"]
+    assert provider["wire_api"] == "responses"
+    assert provider["base_url"] == session_spec.lease.endpoint + "/v1"
 
 
 @pytest.mark.asyncio
@@ -405,10 +410,11 @@ async def test_reader_error_propagates_as_engine_error(session_spec):
 
     await driver._convert_notification(error_notification)
 
-    # Check that we got an ENGINE_ERROR event
+    # Check that we got a safe terminal error event
     event = await driver.queue.get()
-    assert event.kind == "ENGINE_ERROR"
-    assert "Something went wrong" in event.payload["error"]
+    assert event.kind == "error"
+    assert event.payload["code"] == "ENGINE_ERROR"
+    assert "Something went wrong" not in event.payload["message"]
 
 
 @pytest.mark.asyncio
@@ -421,13 +427,15 @@ async def test_pending_mapping_is_interrupt_id_to_request_id(session_spec):
 
     # Simulate receiving approval requests
     await driver._convert_notification({
-        "method": "commandExecution/request",
-        "params": {"id": "request-123", "command": "echo hello"},
+        "method": "item/commandExecution/requestApproval",
+        "id": "request-123",
+        "params": {"itemId": "call-1", "command": "echo hello"},
     })
 
     await driver._convert_notification({
-        "method": "fileChange/request",
-        "params": {"id": "request-456", "path": "/test", "action": "write"},
+        "method": "item/fileChange/requestApproval",
+        "id": "request-456",
+        "params": {"itemId": "file-1", "path": "/test", "action": "write"},
     })
 
     # Check pending map
@@ -435,3 +443,38 @@ async def test_pending_mapping_is_interrupt_id_to_request_id(session_spec):
     assert "request-456" in driver.pending
     assert driver.pending["request-123"] == "request-123"  # interrupt_id maps to request_id
     assert driver.pending["request-456"] == "request-456"
+
+
+@pytest.mark.asyncio
+async def test_turn_completed_emits_native_session_reference(codex_driver):
+    codex_driver.native_session_ref = "native-thread-1"
+    await codex_driver._convert_notification({
+        "method": "turn/completed",
+        "params": {"turn": {"status": "completed", "error": None}},
+    })
+
+    session_event = await codex_driver.queue.get()
+    assert session_event.kind == "session_ref"
+    assert session_event.payload["reference"] == "native-thread-1"
+    assert (await codex_driver.queue.get()).kind == "completed"
+
+
+@pytest.mark.asyncio
+async def test_process_exit_rejects_pending_requests(session_spec):
+    from types import SimpleNamespace
+    from agui_harness.runner.drivers.codex import JsonRpcProcess
+
+    class EmptyStdout:
+        async def readline(self):
+            return b""
+
+    process = JsonRpcProcess(session_spec)
+    process._process = SimpleNamespace(stdout=EmptyStdout())
+    future = asyncio.get_running_loop().create_future()
+    process._pending_requests["1"] = future
+
+    await process._read_stdout()
+
+    assert future.done()
+    with pytest.raises(RuntimeError, match="Codex app-server exited"):
+        future.result()

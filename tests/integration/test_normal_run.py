@@ -154,6 +154,44 @@ async def test_generic_exception_marked_as_internal_error(run_service, fake_exec
 
 
 @pytest.mark.asyncio
+async def test_provisioning_exception_records_error_and_revokes_lease(
+    run_service, fake_execution, fake_credentials, store
+):
+    from tests.factories import normal_request
+
+    async def fail_provisioning(spec):
+        raise ValueError("sensitive provisioning detail")
+
+    fake_execution.ensure_session = fail_provisioning
+    run = await run_service.start_prompt("alice", normal_request(), "h1")
+    await asyncio.sleep(0.1)
+
+    failed = await store.get_run(run.id)
+    assert failed.status == RunStatus.FAILED
+    assert failed.error_code == "INTERNAL_ERROR"
+    events = await store.list_events(run.thread_id, run_id=run.id)
+    error = next(event for event in events if event.type == "RUN_ERROR")
+    assert error.payload["message"] == "An internal error occurred"
+    assert fake_credentials.revoke_calls == 1
+    assert await store.active_leases_for_thread(run.thread_id) == []
+
+
+@pytest.mark.asyncio
+async def test_missing_terminal_engine_event_is_not_a_success(run_service, fake_execution, store):
+    from tests.factories import normal_request
+
+    fake_execution.events = [EngineEvent("text_delta", {"text": "incomplete"})]
+    run = await run_service.start_prompt("alice", normal_request(), "h1")
+    await asyncio.sleep(0.1)
+
+    failed = await store.get_run(run.id)
+    assert failed.status == RunStatus.FAILED
+    assert failed.error_code == "INCOMPLETE_EXECUTION"
+    events = await store.list_events(run.thread_id, run_id=run.id)
+    assert events[-1].type == "RUN_ERROR"
+
+
+@pytest.mark.asyncio
 async def test_native_session_ref_updated_and_persisted(run_service, fake_execution, store):
     from tests.factories import normal_request
     from agui_harness.domain import EngineEvent

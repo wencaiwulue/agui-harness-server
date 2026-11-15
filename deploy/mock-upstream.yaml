@@ -13,6 +13,7 @@ spec:
         image: agui-harness-runner:local
         command: ["python", "-m", "agui_harness.testing.mock_upstream"]
         ports: [{containerPort: 8000}]
+        readinessProbe: {httpGet: {path: /healthz, port: 8000}}
 ---
 apiVersion: v1
 kind: Service

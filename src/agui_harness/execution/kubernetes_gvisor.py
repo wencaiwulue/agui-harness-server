@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 from typing import AsyncIterator, Any
 from kubernetes import client
@@ -10,6 +11,11 @@ import httpx
 from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec
 
 logger = logging.getLogger(__name__)
+
+
+def _dns_label(value: str, max_length: int = 63) -> str:
+    normalized = re.sub(r"[^a-z0-9-]+", "-", value.lower()).strip("-")
+    return normalized[:max_length].rstrip("-") or "thread"
 
 
 def _is_not_found(error: Exception) -> bool:
@@ -78,7 +84,7 @@ class KubernetesGVisorBackend:
         return client.V1Pod(
             metadata=client.V1ObjectMeta(
                 name=name,
-                labels={"app": "agui-harness-runner", "thread": spec.thread_id}
+                labels={"app": "agui-harness-runner", "thread": _dns_label(spec.thread_id)}
             ),
             spec=client.V1PodSpec(
                 runtime_class_name="gvisor",
@@ -153,11 +159,23 @@ class KubernetesGVisorBackend:
         """Create a Secret with only the necessary tokens."""
         return client.V1Secret(
             metadata=client.V1ObjectMeta(name=name),
-            data={
-                "RUNNER_TOKEN": runner_token.encode("utf-8"),
-                "UPSTREAM_TOKEN": upstream_token.encode("utf-8")
+            string_data={
+                "RUNNER_TOKEN": runner_token,
+                "UPSTREAM_TOKEN": upstream_token
             }
         )
+
+    async def _wait_for_pod_ip(self, pod_name: str) -> str:
+        deadline = asyncio.get_event_loop().time() + self.readiness_timeout
+        while asyncio.get_event_loop().time() < deadline:
+            pod = await asyncio.to_thread(self.k8s.read_namespaced_pod, pod_name, self.namespace)
+            status = pod.status
+            if status and status.pod_ip:
+                return status.pod_ip
+            if status and status.phase in {"Failed", "Succeeded"}:
+                raise RuntimeError("EXECUTION_LOST")
+            await asyncio.sleep(self.readiness_poll_interval)
+        raise RuntimeError("EXECUTION_LOST")
 
     async def _wait_for_readiness(self, runner_url: str) -> None:
         """Poll /healthz until ready or timeout."""
@@ -166,7 +184,7 @@ class KubernetesGVisorBackend:
 
         while asyncio.get_event_loop().time() < deadline:
             try:
-                async with httpx.AsyncClient(timeout=5.0) as client_http:
+                async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client_http:
                     # /healthz doesn't require auth per tests
                     response = await client_http.get(f"{runner_url}/healthz")
                     response.raise_for_status()
@@ -197,7 +215,7 @@ class KubernetesGVisorBackend:
         received_approval_request = False
 
         try:
-            async with httpx.AsyncClient(timeout=None) as client_http:
+            async with httpx.AsyncClient(timeout=None, trust_env=False) as client_http:
                 async with client_http.stream(
                     "POST",
                     url,
@@ -213,11 +231,11 @@ class KubernetesGVisorBackend:
                             # Only set marker when actual approval_requested is received
                             if event.kind == "approval_requested":
                                 received_approval_request = True
+                                return
         except (httpx.HTTPError, json.JSONDecodeError) as e:
-            if received_approval_request:
-                yield EngineEvent("error", {"error_code": "EXECUTION_UNKNOWN"})
-            else:
-                yield EngineEvent("error", {"error_code": "EXECUTION_LOST"})
+            code = "EXECUTION_UNKNOWN" if received_approval_request else "EXECUTION_LOST"
+            message = "Execution state is unknown" if received_approval_request else "Runner execution was lost"
+            yield EngineEvent("error", {"code": code, "message": message})
 
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
         """Ensure a session is running, creating Pod and Secret if needed."""
@@ -226,7 +244,7 @@ class KubernetesGVisorBackend:
             raise ValueError("SessionSpec must have a valid lease")
 
         session_id = f"session-{secrets.token_hex(8)}"
-        pod_name = f"runner-{spec.thread_id}-{secrets.token_hex(4)}"
+        pod_name = f"runner-{_dns_label(spec.thread_id, 40)}-{secrets.token_hex(4)}"
         secret_name = f"{pod_name}-credentials"
 
         # Generate tokens
@@ -247,7 +265,8 @@ class KubernetesGVisorBackend:
             self.k8s.create_namespaced_pod(self.namespace, pod)
             pod_created = True
 
-            runner_url = f"http://{pod_name}:8080"
+            pod_ip = await self._wait_for_pod_ip(pod_name)
+            runner_url = f"http://{pod_ip}:8080"
 
             await self._wait_for_readiness(runner_url)
 
@@ -308,7 +327,7 @@ class KubernetesGVisorBackend:
     async def cancel_run(self, session: ExecutionSession, run_id: str) -> None:
         """Cancel a running run."""
         try:
-            async with httpx.AsyncClient(timeout=None) as client_http:
+            async with httpx.AsyncClient(timeout=None, trust_env=False) as client_http:
                 response = await client_http.post(
                     f"{session.runner_url}/internal/runs/{run_id}/cancel",
                     headers={"Authorization": f"Bearer {session.runner_token}"}

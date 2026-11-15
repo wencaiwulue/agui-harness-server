@@ -1,5 +1,10 @@
+import json
+import re
+from dataclasses import replace
+import httpx
 import pytest
 import respx
+from kubernetes import client
 from unittest.mock import patch
 from agui_harness.domain import Capability
 from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend, _is_not_found
@@ -10,6 +15,7 @@ from agui_harness.testing.fakes import FakeKubernetesClient
 async def test_pod_uses_gvisor_and_never_contains_upstream_key(backend, session_spec):
     session = await backend.ensure_session(session_spec)
     pod = backend.k8s.created_pods[0]
+    assert session.runner_url == "http://10.244.1.10:8080"
     assert pod.spec.runtime_class_name == "gvisor"
     assert pod.spec.automount_service_account_token is False
     assert pod.spec.containers[0].security_context.allow_privilege_escalation is False
@@ -28,10 +34,24 @@ async def test_pod_uses_gvisor_and_never_contains_upstream_key(backend, session_
 async def test_secret_only_contains_needed_tokens(backend, session_spec):
     await backend.ensure_session(session_spec)
     secret = backend.k8s.created_secrets[0]
-    assert "RUNNER_TOKEN" in secret.data
-    assert "UPSTREAM_TOKEN" in secret.data
+    assert "RUNNER_TOKEN" in secret.string_data
+    assert "UPSTREAM_TOKEN" in secret.string_data
+    # The official client must be able to serialize the request body.
+    serialized = client.ApiClient().sanitize_for_serialization(secret)
+    json.dumps(serialized)
     # No other keys allowed
-    assert len(secret.data) == 2
+    assert len(secret.string_data) == 2
+
+
+@pytest.mark.asyncio
+async def test_execution_resources_use_dns1123_names(backend, session_spec):
+    spec = replace(session_spec, thread_id="e2e-claude_code_" + "x" * 80)
+    session = await backend.ensure_session(spec)
+    pod = backend.k8s.created_pods[0]
+    secret = backend.k8s.created_secrets[0]
+    for name in (pod.metadata.name, secret.metadata.name, session.backend_ref):
+        assert re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", name)
+    assert len(pod.metadata.labels["thread"]) <= 63
 
 
 @pytest.mark.asyncio
@@ -363,6 +383,37 @@ async def test_cancel_ignores_404_propagates_other_errors(session_spec):
     assert _is_not_found(MockHttpxError(500)) is False
     assert _is_not_found(MockKubeError(404)) is True
     assert _is_not_found(MockKubeError(500)) is False
+
+
+@pytest.mark.asyncio
+async def test_ndjson_stream_ends_after_approval_request():
+    backend = KubernetesGVisorBackend(k8s=FakeKubernetesClient(), namespace="test")
+    body = (
+        '{"kind":"approval_requested","payload":{"interrupt_id":"i1","tool_call":{"id":"tc1"}}}\n'
+        '{"kind":"completed","payload":{}}\n'
+    )
+    with respx.mock:
+        respx.post("http://runner/internal/runs").mock(return_value=httpx.Response(200, text=body))
+        events = [event async for event in backend._stream_ndjson_events(
+            "http://runner/internal/runs", {}, "token"
+        )]
+
+    assert [event.kind for event in events] == ["approval_requested"]
+
+
+@pytest.mark.asyncio
+async def test_ndjson_http_error_uses_mapper_payload():
+    backend = KubernetesGVisorBackend(k8s=FakeKubernetesClient(), namespace="test")
+    with respx.mock:
+        respx.post("http://runner/internal/runs").mock(return_value=httpx.Response(500))
+        events = [event async for event in backend._stream_ndjson_events(
+            "http://runner/internal/runs", {}, "token"
+        )]
+
+    assert len(events) == 1
+    assert events[0].kind == "error"
+    assert events[0].payload["code"] == "EXECUTION_LOST"
+    assert events[0].payload["message"]
 
 
 @pytest.mark.asyncio

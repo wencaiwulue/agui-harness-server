@@ -227,7 +227,7 @@ def test_allow_decision_resumes_and_completes(client, fake_execution, store):
         "forwardedProps": {},
         "resume": [
             {
-                "interrupt_id": "int-allow-1",
+                "interruptId": "int-allow-1",
                 "status": "resolved",
                 "payload": {"approved": True}
             }
@@ -273,7 +273,7 @@ def test_deny_decision_resumes_and_completes(client, fake_execution, store):
         "forwardedProps": {},
         "resume": [
             {
-                "interrupt_id": "int-deny-1",
+                "interruptId": "int-deny-1",
                 "status": "resolved",
                 "payload": {"approved": False}
             }
@@ -360,7 +360,7 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
         "forwardedProps": {},
         "resume": [
             {
-                "interrupt_id": "int-timeout-1",
+                "interruptId": "int-timeout-1",
                 "status": "resolved",
                 "payload": {"approved": True}
             }
@@ -471,7 +471,7 @@ def test_repeated_resume_is_idempotent(client, fake_execution, store):
         "forwardedProps": {},
         "resume": [
             {
-                "interrupt_id": "int-repeat-1",
+                "interruptId": "int-repeat-1",
                 "status": "resolved",
                 "payload": {"approved": True}
             }

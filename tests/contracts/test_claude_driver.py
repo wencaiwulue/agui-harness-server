@@ -399,7 +399,7 @@ async def test_convert_result_message_success(session_spec):
     # Check events
     session_event = await driver.queue.get()
     assert session_event.kind == "session_ref"
-    assert session_event.payload["session_id"] == "test-session-id"
+    assert session_event.payload["reference"] == "test-session-id"
 
     completed_event = await driver.queue.get()
     assert completed_event.kind == "completed"
@@ -430,8 +430,9 @@ async def test_convert_result_message_error(session_spec):
     assert session_event.kind == "session_ref"
 
     error_event = await driver.queue.get()
-    assert error_event.kind == "ENGINE_ERROR"
-    assert "Something went wrong" in error_event.payload["error"]
+    assert error_event.kind == "error"
+    assert error_event.payload["code"] == "ENGINE_ERROR"
+    assert "Something went wrong" not in error_event.payload["message"]
 
 
 @pytest.mark.asyncio
@@ -476,6 +477,25 @@ async def test_start_turn_integration(session_spec):
     assert any(e.kind == "text_delta" for e in events)
     assert any(e.kind == "session_ref" for e in events)
     assert any(e.kind == "completed" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_stream_exception_emits_safe_terminal_error(session_spec):
+    from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
+
+    class FailingClient(FakeClaudeClient):
+        async def receive_response(self):
+            raise RuntimeError("sensitive SDK detail")
+            yield
+
+    driver = ClaudeCodeDriver(session_spec, client=FailingClient())
+    events = [event async for event in driver.start_turn(StartRunCommand("run-1", "test"))]
+
+    assert len(events) == 1
+    assert events[0].kind == "error"
+    assert events[0].payload["code"] == "ENGINE_ERROR"
+    assert "RuntimeError" in events[0].payload["message"]
+    assert "sensitive SDK detail" not in events[0].payload["message"]
 
 
 @pytest.mark.asyncio

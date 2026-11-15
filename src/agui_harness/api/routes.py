@@ -22,7 +22,11 @@ async def start_run(body: RunAgentInput, request: Request):
         "forwardedProps": body.forwardedProps.model_dump(mode="json"),
     }
     if body.resume is not None:
-        raw["resume"] = body.resume
+        raw["resume"] = []
+        for decision in body.resume:
+            if "interruptId" not in decision:
+                raise HarnessError("INVALID_RESUME", "interruptId is required", 400)
+            raw["resume"].append({**decision, "interrupt_id": decision["interruptId"]})
     request_hash = hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if body.resume:
         run = await request.app.state.approvals.start_resume(user_id, raw, request_hash)

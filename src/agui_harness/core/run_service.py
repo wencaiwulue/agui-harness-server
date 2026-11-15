@@ -143,42 +143,65 @@ class RunService:
         return mapped
 
     async def _drive_prompt(self, run: Run, thread: Thread, prompt: str, workspace: Any) -> None:
-        scope = {
-            "key_name": f"ah-run-{run.id}",
-            "models": [thread.model] if thread.model else [],
-            "user_id": thread.user_id,
-        }
-        lease = await self.credentials.issue(scope)
-        await self.store.create_lease(lease.provider_ref, lease.provider_ref, lease.endpoint, lease.expires_at, thread.id)
+        lease: CredentialLease | None = None
+        session: ExecutionSession | None = None
+        try:
+            scope = {
+                "key_name": f"ah-run-{run.id}",
+                "models": [thread.model] if thread.model else [],
+                "user_id": thread.user_id,
+            }
+            lease = await self.credentials.issue(scope)
+            await self.store.create_lease(lease.provider_ref, lease.provider_ref, lease.endpoint, lease.expires_at, thread.id)
 
-        spec = SessionSpec(
-            thread_id=thread.id,
-            user_id=thread.user_id,
-            engine=thread.engine,
-            workspace_path=workspace.workspace_path,
-            home_path=workspace.home_path,
-            pvc_name=workspace.pvc_name,
-            model=thread.model,
-            lease=lease,
-        )
+            spec = SessionSpec(
+                thread_id=thread.id,
+                user_id=thread.user_id,
+                engine=thread.engine,
+                workspace_path=workspace.workspace_path,
+                home_path=workspace.home_path,
+                pvc_name=workspace.pvc_name,
+                model=thread.model,
+                lease=lease,
+            )
 
-        session = await self.execution.ensure_session(spec)
+            session = await self.execution.ensure_session(spec)
 
-        await self.store.create_execution_session(
-            session.id,
-            session.backend_ref,
-            session.native_session_ref,
-            session.runner_url,
-            "",  # Do not store runner_token
-            thread.id,
-            thread.user_id,
-            thread.engine,
-            spec.workspace_path,
-            spec.home_path,
-            spec.pvc_name,
-            thread.model,
-            lease,
-        )
+            await self.store.create_execution_session(
+                session.id,
+                session.backend_ref,
+                session.native_session_ref,
+                session.runner_url,
+                "",  # Do not store runner_token
+                thread.id,
+                thread.user_id,
+                thread.engine,
+                spec.workspace_path,
+                spec.home_path,
+                spec.pvc_name,
+                thread.model,
+                lease,
+            )
+        except Exception as error:
+            if session is not None:
+                try:
+                    await self.execution.close(session)
+                except Exception:
+                    pass
+            if lease is not None:
+                try:
+                    await self.credentials.revoke(lease)
+                except Exception:
+                    pass
+                else:
+                    await self.store.revoke_lease(lease.provider_ref)
+            if isinstance(error, HarnessError):
+                code, message = error.code, error.message
+            else:
+                code, message = "INTERNAL_ERROR", "An internal error occurred"
+            await self.store.set_run_status(run.id, RunStatus.FAILED, code)
+            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": code, "message": message})
+            return
 
         command = StartRunCommand(run_id=run.id, prompt=prompt, native_session_ref=session.native_session_ref)
         await self._drive(run, session, command, lease)
@@ -186,10 +209,15 @@ class RunService:
     async def _drive(self, run: Run, session: ExecutionSession, command: StartRunCommand, lease: CredentialLease) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
         cleanup = True
+        saw_terminal = False
+        terminal_error: EngineEvent | None = None
         try:
             await self.store.set_run_status(run.id, RunStatus.RUNNING)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.start_run(session, command):
+                if engine_event.kind in {"completed", "error"}:
+                    saw_terminal = True
+                    terminal_error = engine_event if engine_event.kind == "error" else None
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
@@ -224,8 +252,17 @@ class RunService:
                         await self.store.update_native_session_ref(session.id, native_ref)
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
-            status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
-            await self.store.set_run_status(run.id, status)
+            if cleanup and not saw_terminal:
+                raise HarnessError("INCOMPLETE_EXECUTION", "Engine stream ended without a terminal event", 500)
+            if terminal_error is not None:
+                await self.store.set_run_status(
+                    run.id,
+                    RunStatus.FAILED,
+                    terminal_error.payload.get("code", "ENGINE_ERROR"),
+                )
+            else:
+                status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
+                await self.store.set_run_status(run.id, status)
         except HarnessError as error:
             await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
@@ -237,19 +274,25 @@ class RunService:
             if cleanup:
                 await self.execution.close(session)
                 await self.credentials.revoke(lease)
+                await self.store.revoke_lease(lease.provider_ref)
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
 
-    def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision]) -> None:
-        asyncio.create_task(self._drive_resume(run, session, decisions))
+    def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
+        asyncio.create_task(self._drive_resume(run, session, decisions, origin_run_id))
 
-    async def _drive_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision]) -> None:
+    async def _drive_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
         cleanup = True
+        saw_terminal = False
+        terminal_error: EngineEvent | None = None
         try:
             await self.store.set_run_status(run.id, RunStatus.RUNNING)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
-            async for engine_event in self.execution.resume_run(session, run.id, decisions):
+            async for engine_event in self.execution.resume_run(session, origin_run_id, decisions):
+                if engine_event.kind in {"completed", "error"}:
+                    saw_terminal = True
+                    terminal_error = engine_event if engine_event.kind == "error" else None
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
@@ -267,8 +310,17 @@ class RunService:
                     )
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
-            status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
-            await self.store.set_run_status(run.id, status)
+            if cleanup and not saw_terminal:
+                raise HarnessError("INCOMPLETE_EXECUTION", "Engine stream ended without a terminal event", 500)
+            if terminal_error is not None:
+                await self.store.set_run_status(
+                    run.id,
+                    RunStatus.FAILED,
+                    terminal_error.payload.get("code", "ENGINE_ERROR"),
+                )
+            else:
+                status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
+                await self.store.set_run_status(run.id, status)
         except HarnessError as error:
             await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
@@ -282,5 +334,6 @@ class RunService:
                 if lease:
                     await self.execution.close(session)
                     await self.credentials.revoke(lease)
+                    await self.store.revoke_lease(lease.provider_ref)
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]

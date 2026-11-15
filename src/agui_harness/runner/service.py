@@ -2,7 +2,8 @@
 from __future__ import annotations
 from typing import AsyncIterator, Set
 from dataclasses import replace
-from agui_harness.domain import EngineEvent, StartRunCommand
+from pathlib import Path
+from agui_harness.domain import ApprovalDecision, EngineEvent, StartRunCommand
 
 
 class RunnerService:
@@ -17,17 +18,29 @@ class RunnerService:
     async def start(self, command: StartRunCommand) -> AsyncIterator[EngineEvent]:
         """Start a run with the given command."""
         spec = replace(self.spec, native_session_ref=command.native_session_ref) if self.spec is not None else command
+        if self.spec is not None:
+            Path(self.spec.workspace_path).mkdir(parents=True, exist_ok=True)
+            Path(self.spec.home_path, ".codex").mkdir(parents=True, exist_ok=True)
         await self.driver.start_session(spec)
         async for event in self.driver.start_turn(command):
-            yield event
             if event.kind == "approval_requested":
                 self.paused_runs.add(command.run_id)
+            yield event
 
     async def resolve(self, run_id: str, decisions) -> AsyncIterator[EngineEvent]:
         """Resolve an approval decision - assumes run is paused."""
         try:
+            domain_decisions = [
+                decision if isinstance(decision, ApprovalDecision) else ApprovalDecision(
+                    interrupt_id=decision["interrupt_id"],
+                    status=decision["status"],
+                    approved=decision.get("approved"),
+                    message=decision.get("message"),
+                )
+                for decision in decisions
+            ]
             terminal = False
-            async for event in self.driver.resolve_approval(run_id, decisions):
+            async for event in self.driver.resolve_approval(run_id, domain_decisions):
                 yield event
                 if event.kind in ("completed", "error", "cancelled"):
                     terminal = True

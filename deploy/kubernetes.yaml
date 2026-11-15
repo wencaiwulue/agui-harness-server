@@ -64,6 +64,7 @@ spec:
         - {name: AH_LITELLM_MASTER_KEY, value: "mock-master"}
         - {name: AH_LITELLM_BASE_URL, value: "http://litellm:4000"}
         - {name: AH_RUNNER_IMAGE, value: "agui-harness-runner:local"}
+        - {name: AH_PVC_PREFIX, value: "ah-user"}
         - {name: AH_RUNTIME_CLASS_NAME, value: "gvisor"}
         - {name: AH_ENGINE_MODELS, value: '{"claude_code":["claude-default"],"codex":["codex-default"]}'}
         - name: AH_K8S_NAMESPACE
@@ -123,9 +124,10 @@ spec:
   - to:
     - podSelector: {matchLabels: {app: agui-harness-runner}}
     - podSelector: {matchLabels: {app: litellm}}
+  # Service DNAT can rewrite the API destination to a node endpoint before policy enforcement.
   - to:
-    - ipBlock: {cidr: 10.96.0.1/32}
-    ports: [{port: 443}]
+    - ipBlock: {cidr: 0.0.0.0/0}
+    ports: [{port: 443}, {port: 6443}]
   - to:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
       podSelector: {matchLabels: {k8s-app: kube-dns}}

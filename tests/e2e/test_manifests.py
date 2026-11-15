@@ -48,6 +48,20 @@ def test_runtime_and_network_boundaries_are_explicit():
     assert "AH_ENGINE_MODELS" in env
     assert "claude-default" in env["AH_ENGINE_MODELS"]
     assert "codex-default" in env["AH_ENGINE_MODELS"]
+    assert env["AH_PVC_PREFIX"] == "ah-user"
+
+
+def test_control_can_reach_kubernetes_api_after_service_nat():
+    docs = list(yaml.safe_load_all(Path("deploy/kubernetes.yaml").read_text()))
+    control_allow = next(
+        doc for doc in docs
+        if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "agui-harness-control-allow"
+    )
+    assert any(
+        any(peer.get("ipBlock", {}).get("cidr") == "0.0.0.0/0" for peer in rule.get("to", []))
+        and {port["port"] for port in rule.get("ports", [])} == {443, 6443}
+        for rule in control_allow["spec"]["egress"]
+    )
 
 
 def test_litellm_config():

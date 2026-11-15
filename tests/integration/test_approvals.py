@@ -29,6 +29,31 @@ async def test_approval_resumes_in_new_run_without_replaying_tool(approval_servi
     assert sum(event.type == "TOOL_CALL_START" for event in resumed) == 0
     assert sum(event.type == "TOOL_CALL_RESULT" for event in resumed) == 1
     assert resumed[-1].type == "RUN_FINISHED"
+    assert fake_execution.resume_run_ids == [first.id]
+
+
+@pytest.mark.asyncio
+async def test_resume_engine_error_marks_resume_run_failed(approval_service, run_service, fake_execution, store):
+    from tests.factories import approval_request, resume_request
+
+    fake_execution.events = [EngineEvent("approval_requested", {
+        "interrupt_id": "i1",
+        "tool_call": {"id": "tc1", "name": "Write", "input": {}},
+    })]
+    fake_execution.resume_events = [EngineEvent("error", {
+        "code": "EXECUTION_UNKNOWN",
+        "message": "Execution state is unknown",
+    })]
+    first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    await asyncio.sleep(0.05)
+
+    second = await approval_service.start_resume("alice", resume_request(first), "resume-hash")
+    resumed = [event async for event in run_service.stream(second, "alice")]
+
+    assert resumed[-1].type == "RUN_ERROR"
+    failed = await store.get_run(second.id)
+    assert failed.status == RunStatus.FAILED
+    assert failed.error_code == "EXECUTION_UNKNOWN"
 
 
 @pytest.mark.asyncio
@@ -361,7 +386,12 @@ async def test_repeated_interrupt_on_resume(approval_service, run_service, store
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    for _ in range(100):
+        if await store.open_interrupts(first.thread_id):
+            break
+        await asyncio.sleep(0.01)
+    else:
+        pytest.fail("initial approval was not persisted")
 
     # Resume
     req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}

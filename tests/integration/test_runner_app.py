@@ -131,6 +131,24 @@ def test_ndjson_content_type():
     assert resp.headers["content-type"] == "application/x-ndjson"
 
 
+def test_production_driver_factory_selects_claude_code():
+    from types import SimpleNamespace
+    from agui_harness.domain import Engine
+    from agui_harness.runner.app import _driver_for
+    from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
+
+    assert isinstance(_driver_for(SimpleNamespace(engine=Engine.CLAUDE_CODE, native_session_ref=None)), ClaudeCodeDriver)
+
+
+def test_production_driver_factory_selects_codex():
+    from types import SimpleNamespace
+    from agui_harness.domain import Engine
+    from agui_harness.runner.app import _driver_for
+    from agui_harness.runner.drivers.codex import CodexDriver
+
+    assert isinstance(_driver_for(SimpleNamespace(engine=Engine.CODEX, native_session_ref=None)), CodexDriver)
+
+
 def test_validate_env_missing_vars(monkeypatch):
     """Test env var validation catches missing vars without exposing values."""
     # Clear env vars that might be set

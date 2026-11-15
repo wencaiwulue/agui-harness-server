@@ -5,6 +5,13 @@ from agui_harness.store.sqlite import SQLiteStore
 from agui_harness.config import Settings
 
 
+@pytest.fixture(autouse=True)
+def isolate_kubernetes_config(monkeypatch):
+    """Keep fake-driven tests independent of the developer's kubeconfig."""
+    monkeypatch.setattr("kubernetes.config.load_incluster_config", lambda: None)
+    monkeypatch.setattr("kubernetes.config.load_kube_config", lambda: None)
+
+
 @pytest_asyncio.fixture
 async def store(tmp_path):
     database = SQLiteStore(f"sqlite+aiosqlite:///{tmp_path}/test.db")

@@ -12,3 +12,7 @@ nodes:
   extraMounts:
   - hostPath: RUNSC_PATH
     containerPath: /usr/local/bin/runsc
+  - hostPath: RUNSC_SHIM_PATH
+    containerPath: /usr/local/bin/containerd-shim-runsc-v1
+  - hostPath: GVISOR_BIN_PATH
+    containerPath: /usr/local/bin/gvisor-bin

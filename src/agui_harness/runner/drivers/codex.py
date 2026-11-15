@@ -93,6 +93,10 @@ class JsonRpcProcess:
                 "params": {"error": str(e)}
             })
         finally:
+            for future in self._pending_requests.values():
+                if not future.done():
+                    future.set_exception(RuntimeError("Codex app-server exited"))
+            self._pending_requests.clear()
             # Always send sentinel to close the queue
             await self._notification_queue.put(None)
 
@@ -212,7 +216,7 @@ class CodexDriver(BaseDriver):
         self.spec = spec
         self.rpc = rpc
         self.native_session_ref = spec.native_session_ref if spec else None
-        self.pending: dict[str, str] = {}  # Maps interrupt_id → JSON-RPC request_id
+        self.pending: dict[str, Any] = {}  # Maps interrupt_id → JSON-RPC request_id
         self.queue: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
         self.thread_id: str | None = None
         self.turn_id: str | None = None
@@ -245,12 +249,13 @@ class CodexDriver(BaseDriver):
             raise HarnessError("missing_lease", "Credential lease is required for provider config")
 
         return {
+            "model_provider": "openai-custom",
             "model_providers": {
-                "openai": {
-                    "name": "OpenAI",
-                    "base_url": self.spec.lease.endpoint,
+                "openai-custom": {
+                    "name": "OpenAI-compatible upstream",
+                    "base_url": self.spec.lease.endpoint.rstrip("/") + "/v1",
                     "env_key": "OPENAI_API_KEY",
-                    "wire_api": "chat",
+                    "wire_api": "responses",
                 }
             }
         }
@@ -317,9 +322,11 @@ class CodexDriver(BaseDriver):
             if self.rpc:
                 async for notification in self.rpc.read_notifications():
                     await self._convert_notification(notification)
-        except Exception as e:
-            # Propagate unexpected errors as ENGINE_ERROR
-            await self.queue.put(EngineEvent("ENGINE_ERROR", {"error": str(e)}))
+        except Exception as error:
+            await self.queue.put(EngineEvent("error", {
+                "code": "ENGINE_ERROR",
+                "message": f"Codex stream failed ({type(error).__name__})",
+            }))
         finally:
             await self.queue.put(None)
 
@@ -329,51 +336,73 @@ class CodexDriver(BaseDriver):
         params = notification.get("params", {})
 
         if method == "_internal_error":
-            # Internal error from reader task
-            await self.queue.put(EngineEvent("ENGINE_ERROR", {"error": params.get("error", "Unknown error")}))
+            await self.queue.put(EngineEvent("error", {
+                "code": "ENGINE_ERROR",
+                "message": "Codex reader failed",
+            }))
 
         elif method == "item/agentMessage/delta":
             # Text delta from the agent
-            text = params.get("text", "")
+            text = params.get("delta", "")
             if text:
                 await self.queue.put(EngineEvent("text_delta", {"text": text}))
 
         elif method == "item/started":
-            # Tool call started
             item = params.get("item", {})
-            if item.get("type") == "tool_call":
+            item_type = item.get("type")
+            if item_type in {"commandExecution", "fileChange"}:
                 await self.queue.put(EngineEvent("tool_call", {
-                    "id": item.get("id"),
-                    "name": item.get("name"),
-                    "input": item.get("input", {}),
+                    "id": item["id"],
+                    "name": "exec_command" if item_type == "commandExecution" else "file_change",
+                    "input": {
+                        key: item[key]
+                        for key in ("command", "cwd", "changes")
+                        if key in item
+                    },
                 }))
 
         elif method == "item/completed":
-            # Tool call completed
             item = params.get("item", {})
-            if item.get("type") == "tool_call":
+            item_type = item.get("type")
+            if item_type in {"commandExecution", "fileChange"}:
+                exit_code = item.get("exitCode")
                 await self.queue.put(EngineEvent("tool_result", {
-                    "id": item.get("id"),
-                    "content": item.get("output", ""),
-                    "is_error": item.get("is_error", False),
+                    "id": item["id"],
+                    "content": item.get("aggregatedOutput") or "",
+                    "is_error": exit_code not in (None, 0),
                 }))
 
         elif method == "turn/completed":
-            # Turn completed successfully
+            turn = params.get("turn", {})
             await self.queue.put(EngineEvent("session_ref", {
-                "session_id": self.native_session_ref,
+                "reference": self.native_session_ref,
             }))
-            await self.queue.put(EngineEvent("completed"))
+            if turn.get("error") or turn.get("status") in {"failed", "cancelled"}:
+                await self.queue.put(EngineEvent("error", {
+                    "code": "ENGINE_ERROR",
+                    "message": f"Codex turn ended with status {turn.get('status', 'failed')}",
+                }))
+            else:
+                await self.queue.put(EngineEvent("completed"))
 
-        elif method in ("commandExecution/request", "fileChange/request"):
-            # Approval request
-            request_id = params.get("id")
-            if request_id:
-                self.pending[request_id] = request_id
+        elif method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+            request_id = notification.get("id", params.get("id"))
+            if request_id is not None:
+                interrupt_id = str(request_id)
+                tool_call_id = params.get("itemId", interrupt_id)
+                self.pending[interrupt_id] = request_id
                 await self.queue.put(EngineEvent("approval_requested", {
-                    "interrupt_id": request_id,
-                    "engine_ref": request_id,
-                    "payload": params,
+                    "interrupt_id": interrupt_id,
+                    "engine_ref": interrupt_id,
+                    "tool_call": {
+                        "id": tool_call_id,
+                        "name": "exec_command" if method.startswith("item/commandExecution/") else "file_change",
+                        "input": {
+                            key: params[key]
+                            for key in ("command", "cwd", "reason", "changes")
+                            if key in params
+                        },
+                    },
                 }))
 
     async def resolve_approval(self, run_id: str, decisions) -> AsyncIterator[EngineEvent]:

@@ -1,4 +1,4 @@
-import json, os, subprocess, pytest
+import json, os, subprocess, uuid, pytest
 
 def kubectl_cmd():
     cmd = ["kubectl"]
@@ -12,6 +12,13 @@ class KindCluster:
     def __init__(self):
         self.base_url = os.environ["AH_TEST_BASE_URL"]
         self.namespace = os.environ.get("NAMESPACE", "agui-harness-e2e")
+        self.test_id = uuid.uuid4().hex[:12]
+
+    def thread_id(self, engine):
+        return f"e2e-{engine}-{self.test_id}"
+
+    def run_id(self, engine, number):
+        return f"e2e-{engine}-run-{number}-{self.test_id}"
 
     def wait_for_runner(self):
         output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-runner", "-o", "json", "-n", self.namespace])
@@ -27,6 +34,9 @@ class KindCluster:
         policies = json.loads(output)["items"]
         assert policies
         for policy in policies:
+            selector = policy["spec"].get("podSelector", {}).get("matchLabels", {})
+            if any(pod["metadata"]["labels"].get(key) != value for key, value in selector.items()):
+                continue
             for rule in policy["spec"].get("egress", []):
                 if any(port.get("port") == 53 for port in rule.get("ports", [])):
                     continue
@@ -39,14 +49,14 @@ class KindCluster:
 
     def run_prompt(self, engine, prompt):
         import httpx
-        payload = {"threadId": f"e2e-{engine}", "runId": "e2e-run-1", "messages": [{"id": "m1", "role": "user", "content": prompt}], "forwardedProps": {"engine": engine, "workspace": "default"}}
+        payload = {"threadId": self.thread_id(engine), "runId": self.run_id(engine, 1), "messages": [{"id": "m1", "role": "user", "content": prompt}], "forwardedProps": {"engine": engine, "workspace": "default"}}
         response = httpx.post(f"{self.base_url}/v1/agui/runs", headers={"X-User-ID": "e2e"}, json=payload, timeout=120)
         response.raise_for_status()
         return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
 
     def resume(self, engine, interrupt):
         import httpx
-        payload = {"threadId": f"e2e-{engine}", "runId": "e2e-run-2", "messages": [], "forwardedProps": {}, "resume": [{"interruptId": interrupt["id"], "status": "resolved", "payload": {"approved": True}}]}
+        payload = {"threadId": self.thread_id(engine), "runId": self.run_id(engine, 2), "messages": [], "forwardedProps": {}, "resume": [{"interruptId": interrupt["id"], "status": "resolved", "payload": {"approved": True}}]}
         response = httpx.post(f"{self.base_url}/v1/agui/runs", headers={"X-User-ID": "e2e"}, json=payload, timeout=120)
         response.raise_for_status()
         return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]

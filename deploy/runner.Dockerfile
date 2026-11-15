@@ -3,6 +3,10 @@ FROM python:3.11-bookworm AS python
 FROM node:22-bookworm-slim
 # Copy Python from python stage
 COPY --from=python /usr/local /usr/local
+# Node's slim image does not include the OpenSSL runtime required by Python.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libssl3 libsqlite3-0 bubblewrap && \
+    rm -rf /var/lib/apt/lists/*
 # Create non-root user (matches control-plane for consistency)
 RUN useradd --create-home --uid 10001 harness
 WORKDIR /opt/app

@@ -1,4 +1,5 @@
 from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec, CredentialLease
+from kubernetes import client
 
 
 class FakeKubernetesClient:
@@ -21,6 +22,12 @@ class FakeKubernetesClient:
             raise Exception("InternalError: pod creation failed")
         self.created_pods.append(body)
         return body
+
+    def read_namespaced_pod(self, name, namespace):
+        pod = next(pod for pod in self.created_pods if pod.metadata.name == name)
+        if pod.status is None or pod.status.pod_ip is None:
+            pod.status = client.V1PodStatus(phase="Running", pod_ip="10.244.1.10")
+        return pod
 
     def create_namespaced_secret(self, namespace, body):
         if self.fail_secret_create:
@@ -51,6 +58,7 @@ class FakeExecutionBackend:
         self.resume_events = resume_events
         self.close_calls = 0
         self.start_calls = 0
+        self.resume_run_ids = []
         self.session = None
         self.sessions = []
         self.raise_exception = raise_exception
@@ -94,6 +102,7 @@ class FakeExecutionBackend:
 
     async def resume_run(self, session, run_id, decisions):
         self.start_calls += 1  # Count resume calls too for verification
+        self.resume_run_ids.append(run_id)
 
         if self.resume_events:
             for event in self.resume_events:

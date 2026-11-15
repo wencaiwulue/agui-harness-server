@@ -157,6 +157,11 @@ class ClaudeCodeDriver(BaseDriver):
                 elif isinstance(msg, ResultMessage):
                     await self._convert_result_message(msg)
 
+        except Exception as error:
+            await self.queue.put(EngineEvent("error", {
+                "code": "ENGINE_ERROR",
+                "message": f"Claude Code stream failed ({type(error).__name__})",
+            }))
         finally:
             await self.queue.put(None)
 
@@ -256,16 +261,14 @@ class ClaudeCodeDriver(BaseDriver):
             self._native_session_ref = msg.session_id
 
         # Emit session_ref event
-        await self.queue.put(EngineEvent("session_ref", {"session_id": msg.session_id}))
+        await self.queue.put(EngineEvent("session_ref", {"reference": msg.session_id}))
 
         # Handle error case
         if msg.is_error:
-            error_msg = "Engine error"
-            if msg.errors and len(msg.errors) > 0:
-                error_msg = str(msg.errors[0])
-            elif msg.result:
-                error_msg = msg.result
-            await self.queue.put(EngineEvent("ENGINE_ERROR", {"error": error_msg}))
+            await self.queue.put(EngineEvent("error", {
+                "code": "ENGINE_ERROR",
+                "message": "Claude Code execution failed",
+            }))
         else:
             # Normal completion
             await self.queue.put(EngineEvent("completed"))

@@ -6,7 +6,7 @@ import os
 from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse, JSONResponse
-from agui_harness.domain import StartRunCommand
+from agui_harness.domain import Engine, StartRunCommand
 from agui_harness.runner.service import RunnerService
 
 
@@ -78,11 +78,21 @@ def _validate_env() -> None:
         raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
 
 
+def _driver_for(spec):
+    if spec.engine is Engine.CLAUDE_CODE:
+        from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
+        return ClaudeCodeDriver(spec)
+    if spec.engine is Engine.CODEX:
+        from agui_harness.runner.drivers.codex import CodexDriver
+        return CodexDriver(spec)
+    raise ValueError("unsupported harness engine")
+
+
 if __name__ == "__main__":
     """Production entrypoint - reconstruct spec from environment."""
     import uvicorn
     from datetime import datetime, timezone
-    from agui_harness.domain import CredentialLease, Engine, SessionSpec
+    from agui_harness.domain import CredentialLease, SessionSpec
 
     _validate_env()
 
@@ -102,11 +112,7 @@ if __name__ == "__main__":
         ),
     )
 
-    # Note: Real drivers would be imported here
-    # For now, use a placeholder
-    from agui_harness.runner.drivers.fake import FakeDriver
-    from agui_harness.domain import EngineEvent
-    driver = FakeDriver([EngineEvent("text_delta", {"text": "placeholder"}), EngineEvent("completed")])
+    driver = _driver_for(spec)
 
     uvicorn.run(
         create_runner_app(os.environ["RUNNER_TOKEN"], driver, spec),
