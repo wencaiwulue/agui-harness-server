@@ -33,7 +33,12 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
         config.load_kube_config()
 
     # Create execution backend and workspace provider
-    execution = KubernetesGVisorBackend(client.CoreV1Api(), settings.k8s_namespace)
+    execution = KubernetesGVisorBackend(
+        client.CoreV1Api(),
+        settings.k8s_namespace,
+        image=settings.runner_image,
+        runtime_class_name=settings.runtime_class_name,
+    )
     workspace_provider = PvcWorkspaceProvider(pvc_prefix=settings.pvc_prefix, named=settings.named_workspaces or {})
 
     # Create services

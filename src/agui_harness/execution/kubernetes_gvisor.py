@@ -47,6 +47,7 @@ class KubernetesGVisorBackend:
         k8s,
         namespace: str,
         image: str | None = None,
+        runtime_class_name: str | None = None,
         cpu_request: str | None = None,
         cpu_limit: str | None = None,
         memory_request: str | None = None,
@@ -65,6 +66,7 @@ class KubernetesGVisorBackend:
         self.k8s = k8s
         self.namespace = namespace
         self.image = image or self.DEFAULT_IMAGE
+        self.runtime_class_name = runtime_class_name or "gvisor"
         self.cpu_request = cpu_request or self.DEFAULT_CPU_REQUEST
         self.cpu_limit = cpu_limit or self.DEFAULT_CPU_LIMIT
         self.memory_request = memory_request or self.DEFAULT_MEMORY_REQUEST
@@ -87,7 +89,7 @@ class KubernetesGVisorBackend:
                 labels={"app": "agui-harness-runner", "thread": _dns_label(spec.thread_id)}
             ),
             spec=client.V1PodSpec(
-                runtime_class_name="gvisor",
+                runtime_class_name=self.runtime_class_name,
                 automount_service_account_token=False,
                 containers=[
                     client.V1Container(

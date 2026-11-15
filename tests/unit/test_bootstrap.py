@@ -36,6 +36,12 @@ def test_build_services_creates_real_store_and_credentials_with_valid_settings()
     assert isinstance(approvals.execution, KubernetesGVisorBackend)
     assert runs.execution is approvals.execution
 
+    settings.runner_image = "custom-runner:latest"
+    settings.runtime_class_name = "runsc-custom"
+    runs, _, _ = build_services(settings)
+    assert runs.execution.image == "custom-runner:latest"
+    assert runs.execution.runtime_class_name == "runsc-custom"
+
     # Verify recovery service is created
     from agui_harness.core.recovery import RecoveryService
     assert isinstance(recovery, RecoveryService)

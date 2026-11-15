@@ -242,6 +242,16 @@ async def test_close_propagates_non_404_errors(session_spec):
         await backend.close(session)
 
 
+def test_runtime_class_is_configurable(session_spec):
+    backend = KubernetesGVisorBackend(
+        k8s=FakeKubernetesClient(),
+        namespace="test",
+        runtime_class_name="runsc-custom",
+    )
+    pod = backend.pod_for(session_spec, "test-pod", "test-secret")
+    assert pod.spec.runtime_class_name == "runsc-custom"
+
+
 def test_readiness_parameters():
     """Test readiness parameters are set correctly."""
     k8s = FakeKubernetesClient()
