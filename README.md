@@ -1,239 +1,193 @@
-# AGUI Harness Server
+# AG-UI Harness Server
 
-A scalable execution harness for AI agents with tenant isolation, approval workflows, and idempotent operations.
+FastAPI service that exposes Claude Code and Codex through one AG-UI-over-SSE API. It provides tenant-scoped threads and runs, persisted event replay, idempotent execution, and AG-UI interrupt/resume approvals. Real harness processes run in short-lived gVisor Pods and receive scoped LiteLLM virtual keys rather than upstream keys.
 
-## Installation
+## Requirements
 
-1. Clone the repository and create a virtual environment:
+- Python 3.11+
+- Claude Agent SDK 0.2.182 (Claude Code bundled by that package)
+- Codex CLI 0.144.1 (`codex app-server --stdio`)
+- Docker and kind for cluster verification
+- gVisor release 20261109.0 for the included kind configuration
+- LiteLLM with a master key and authorized upstream credentials
+
+Codex 0.144.1 requires a custom provider with `wire_api="responses"`; `wire_api="chat"` is rejected.
+
+## Install and configure
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate  # Linux/macOS
-.venv\Scripts\activate  # Windows
-```
-
-2. Install the package in development mode:
-
-```bash
+python3.11 -m venv .venv
+. .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-## Configuration
+Configuration uses the `AH_` prefix:
 
-All configuration is via environment variables with the `AH_` prefix:
+| Variable | Default | Purpose |
+|---|---|---|
+| `AH_DATABASE_URL` | `sqlite+aiosqlite:///./harness.db` | SQLite state and event history |
+| `AH_USER_HEADER` | `X-User-ID` | Tenant identity supplied by the trusted gateway |
+| `AH_APPROVAL_TTL_SECONDS` | `900` | Approval lifetime |
+| `AH_RUN_TIMEOUT_SECONDS` | `3600` | Execution deadline |
+| `AH_SSE_HEARTBEAT_SECONDS` | `15` | Transport-only heartbeat interval |
+| `AH_PER_USER_ACTIVE_RUNS` | `2` | Active-run quota per user |
+| `AH_LITELLM_BASE_URL` | `http://litellm:4000` | Credential broker and model gateway |
+| `AH_LITELLM_MASTER_KEY` | required | Used only by the control plane |
+| `AH_K8S_NAMESPACE` | `default` | Namespace for Runner resources |
+| `AH_RUNNER_IMAGE` | `agui-harness-runner:local` | Runner image |
+| `AH_PVC_PREFIX` | `ah` | Per-user PVC name prefix |
+| `AH_ENGINE_MODELS` | `{"claude_code": [], "codex": []}` | Optional per-engine model allowlist |
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `AH_DATABASE_URL` | `sqlite+aiosqlite:///./harness.db` | Database connection string |
-| `AH_USER_HEADER` | `X-User-ID` | HTTP header for user identification |
-| `AH_APPROVAL_TTL_SECONDS` | `900` | How long approvals wait before expiring |
-| `AH_RUN_TIMEOUT_SECONDS` | `3600` | Maximum run duration |
-| `AH_PER_USER_ACTIVE_RUNS` | `2` | Concurrent runs per user limit |
-| `AH_LITELLM_BASE_URL` | `http://litellm:4000` | LiteLLM endpoint for model access |
-| `AH_LITELLM_MASTER_KEY` | (required) | Master key for LiteLLM credential issuing |
-| `AH_K8S_NAMESPACE` | `default` | Kubernetes namespace for runner pods |
-| `AH_RUNNER_IMAGE` | `agui-harness-runner:local` | Runner container image |
+The supplied `deploy/litellm-config.yaml` maps:
+- `claude-default` to `deepseek/deepseek-chat` through Anthropic `/v1/messages`.
+- `codex-default` to `openai/qwen-plus` through OpenAI Responses `/v1/responses`.
 
-### Minimal Setup for Local Development
+`DEEPSEEK_API_KEY` and `BAILIAN_API_KEY` belong only in LiteLLM's environment. They must not be placed in Runner Pod specifications.
 
-For development, you only need to set:
+## Run the control plane
+
+Use exactly one Uvicorn worker. In-memory execution-session ownership and the process-local start lock are not safe to share across workers or replicas.
 
 ```bash
 export AH_LITELLM_MASTER_KEY="development-key"
+uvicorn agui_harness.api.app:create_app --factory --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-The rest can use defaults with the fake adapters.
+The fake adapters are selected only by tests or explicit dependency injection; normal application startup builds the real SQLite, LiteLLM, and Kubernetes adapters.
 
-## Running the Server (One Worker)
+## AG-UI API
 
-For development, run with a single Uvicorn worker:
-
-```bash
-uvicorn agui_harness.api.app:create_app --factory --reload --host 0.0.0.0 --port 8000
-```
-
-The `--reload` flag enables auto-reload on code changes.
-
-For production, use multiple workers without `--reload`:
+Start a prompt and select the engine per request:
 
 ```bash
-uvicorn agui_harness.api.app:create_app --factory --workers 4 --host 0.0.0.0 --port 8000
-```
-
-## API Examples
-
-### Starting an AG-UI Run
-
-```bash
-curl -X POST http://localhost:8000/v1/agui/runs \
-  -H "Content-Type: application/json" \
-  -H "X-User-ID: alice" \
+curl -N http://localhost:8000/v1/agui/runs \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-ID: alice' \
   -d '{
     "threadId": "thread-1",
     "runId": "run-1",
-    "messages": [{"id": "msg-1", "role": "user", "content": "List the files in the workspace"}],
+    "messages": [{"id": "m1", "role": "user", "content": "List workspace files"}],
     "forwardedProps": {"engine": "claude_code", "workspace": "default"}
   }'
 ```
 
-This returns an SSE stream with events. Events will include:
-- `RUN_STARTED` - Run initialization
-- `TEXT_MESSAGE_CONTENT_DELTA` - Text output
-- `TOOL_CALL_START` - Tool execution began
-- `TOOL_CALL_END` - Tool execution finished
-- `RUN_FINISHED` - Run completed
+Use `"engine": "codex"` for Codex. The stream uses AG-UI events such as `RUN_STARTED`, `TEXT_MESSAGE_CONTENT`, `TOOL_CALL_START`, `TOOL_CALL_RESULT`, and `RUN_FINISHED`.
 
-### Replaying Events
+Resolve every open interrupt in a new Run. The external field is `interruptId`:
 
 ```bash
-curl -N http://localhost:8000/v1/threads/thread-1/events/stream \
-  -H "X-User-ID: alice"
-```
-
-You can also start from a specific sequence number using either:
-- Query parameter: `?after=5`
-- Header: `Last-Event-ID: 5`
-
-### Resuming with Approvals
-
-If a run is interrupted for approval:
-
-```bash
-curl -X POST http://localhost:8000/v1/agui/runs \
-  -H "Content-Type: application/json" \
-  -H "X-User-ID: alice" \
+curl -N http://localhost:8000/v1/agui/runs \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-ID: alice' \
   -d '{
     "threadId": "thread-1",
-    "runId": "run-1-resume",
+    "runId": "run-2",
     "messages": [],
     "forwardedProps": {},
-    "resume": [
-      {
-        "interrupt_id": "interrupt-1",
-        "status": "resolved",
-        "payload": {"approved": true}
-      }
-    ]
+    "resume": [{
+      "interruptId": "interrupt-1",
+      "status": "resolved",
+      "payload": {"approved": true}
+    }]
   }'
 ```
 
-You must resolve ALL open interrupts on a thread for a resume to succeed.
+Replay without starting work, using either `after` or `Last-Event-ID`:
 
-### Canceling a Run
+```bash
+curl -N 'http://localhost:8000/v1/threads/thread-1/events/stream?after=5' \
+  -H 'X-User-ID: alice'
+```
+
+Cancel an active Run:
 
 ```bash
 curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
-  -H "X-User-ID: alice"
+  -H 'X-User-ID: alice'
 ```
 
-## Security Boundaries
+## Security and lifecycle
 
-### Tenant Isolation
+- Every thread, event, workspace, approval, and execution lookup is authorized against the configured user header. Do not expose this header directly to untrusted clients without a trusted identity gateway.
+- Arbitrary cwd, MCP, model, network, and sandbox configuration is not accepted through `forwardedProps`.
+- Runner Pods have no ServiceAccount token, use a read-only root filesystem, drop all capabilities, use seccomp and resource limits, and mount only the user's PVC.
+- NetworkPolicies default to deny. Runner traffic is limited to the control plane, LiteLLM, and DNS. Control-plane API egress is limited to private CIDRs on the Kubernetes API ports.
+- Upstream keys remain in LiteLLM. Run-scoped virtual keys and Runner tokens are not persisted in SQLite, events, or application logs.
+- A repeated `runId` with the same canonical request hash replays stored events; a different body is rejected. Open interrupts block ordinary new prompts and must all be resolved in one resume.
 
-- **User Isolation**: All thread access requires the `X-User-ID` header. Users can never access another user's threads.
-- **Workspace Isolation**: Each user has separate workspaces. PVCs are prefixed and isolated per user.
-- **Database Isolation**: Queries always filter by user at the service layer.
+## kind + gVisor verification
 
-### Approval Security
-
-- **TTL Enforcement**: Approvals expire after `approval_ttl_seconds` (default 15 minutes).
-- **Resolution Validation**: You can only approve/deny open interrupts. Already resolved interrupts cannot be changed.
-- **All-or-Nothing Resume**: Partial resumes are rejected - you must resolve ALL open interrupts.
-
-### Credential Security
-
-- **No Secret Storage**: Runner tokens and API keys are never stored in the database.
-- **Lease Revocation**: Credentials are revoked when a run completes or is canceled.
-- **Scoped Credentials**: Each run gets a scoped LiteLLM virtual key, not the master key.
-
-### Quota Enforcement
-
-- `per_user_active_runs` limits concurrent runs per user (default 2).
-- Prevents resource exhaustion by a single user.
-
-## Fake Adapters in Testing
-
-This project heavily uses fake adapters in tests before live models. Here's why:
-
-### Benefits
-
-1. **Speed**: Fake adapters don't make network calls or start containers, so tests run in seconds.
-2. **Determinism**: Tests behave the same every time - no flakiness from network issues.
-3. **Coverage**: Fakes let us test edge cases like approvals, timeouts, and recovery scenarios that are hard to trigger with real infrastructure.
-4. **Cost**: No cloud spending from test runs.
-
-### What the Fakes Cover
-
-| Component | Fake | Purpose |
-|-----------|------|---------|
-| `FakeExecutionBackend` | `tests/conftest.py` | Simulates runner pods without Kubernetes |
-| `FakeCredentialBroker` | `tests/conftest.py` | Issues virtual credentials without LiteLLM |
-| `FakeKubernetesClient` | `src/agui_harness/testing/fakes.py` | Tracks pod/secret creation in memory |
-| `FakeDriver` | `tests/factories.py` | Generates engine events without Claude/OpenAI |
-
-### When to Use Real Infrastructure
-
-- **Contract Tests**: Verify fakes match real backend behavior (in `tests/contracts/`).
-- **End-to-End Smoke Tests**: Final validation before release (requires kind cluster).
-- **Performance Testing**: Measure real latencies and throughput.
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                     FastAPI API                         │
-│  /v1/agui/runs, /v1/threads/{thread_id}/events/stream  │
-└────────────────────┬────────────────────────────────────┘
-                     │
-        ┌────────────┴────────────┐
-        │                         │
-┌───────▼──────────┐    ┌─────────▼──────────┐
-│  RunService      │    │ ApprovalService    │
-│  - Start prompts │    │ - Resume flows     │
-│  - Event streams │    │ - Cancel runs      │
-└───────┬──────────┘    └─────────┬──────────┘
-        │                         │
-        └──────────┬──────────────┘
-                   │
-    ┌──────────────┼──────────────┐
-    │              │              │
-┌───▼────┐   ┌─────▼──────┐   ┌──▼─────────────┐
-│ SQLite │   │ Execution  │   │ Credentials    │
-│ Store  │   │ Backend    │   │ Broker         │
-└────────┘   └────────────┘   └────────────────┘
-                   │
-         ┌─────────┴──────────┐
-         │                    │
-    ┌────▼──────┐      ┌──────▼─────┐
-    │  Fake    │      │ Kubernetes  │
-    │ (tests)  │      │ (production)│
-    └──────────┘      └────────────┘
-```
-
-## Testing
-
-Run the complete test suite (unit, contracts, integration):
+Prepare offline image assets and build both images:
 
 ```bash
-python -m pytest tests/unit tests/contracts tests/integration -v
+.venv/bin/python scripts/prepare-build-assets.py
+docker build -f deploy/control-plane.Dockerfile -t agui-harness-control:local .
+docker build -f deploy/runner.Dockerfile -t agui-harness-runner:local .
 ```
 
-Just unit tests:
+Run the complete kind test:
 
 ```bash
-python -m pytest tests/unit -v
+scripts/kind_e2e.sh
 ```
 
-## Idempotency Guarantees
+The script installs runsc, its containerd shim, and `gvisor-bin`, creates the cluster, loads images, waits for control-plane and mock-upstream readiness, verifies actual Runner-to-LiteLLM connectivity, and runs approval flows for both engines.
 
-- **Same Request Hash**: Retrying the exact same request on the same runId returns the same result without re-executing.
-- **Event Sequences**: Event replay always returns the same sequence for the same thread.
-- **Duplicate POSTs**: Safe - no duplicate execution.
+Useful options:
 
-## Restart Behavior
+```bash
+# Reuse prebuilt images and a cached tarball; preserve the cluster and namespace.
+KEEP_KIND=1 SKIP_IMAGE_BUILD=1 \
+GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zstd" \
+  scripts/kind_e2e.sh
+```
 
-If the control plane restarts:
-1. Active sessions are marked UNKNOWN - you can't resume them.
-2. Open interrupts are invalidated - you need to start a new run.
-3. Credential leases are revoked for in-flight runs.
-4. Completed runs are preserved with full event history.
+`GVISOR_URL` can override the download location. `KEEP_KIND=1` preserves the cluster, namespace, kubeconfig, and runtime assets for debugging. Otherwise all are deleted on exit.
+
+Verified in this worktree:
+- 187 fake-driven tests passed.
+- The clean kind + gVisor smoke passed for both `claude_code` and `codex`, including approval resume, and passed again after review fixes.
+
+## Live upstream smoke
+
+Live verification requires a running LiteLLM with authorized Bailian/DeepSeek routes, the control plane, and a host-visible path into the target user's PVC. It sends real model requests and creates a file after approval.
+
+```bash
+.venv/bin/python scripts/live_smoke.py \
+  --engine claude_code \
+  --base-url http://localhost:8000 \
+  --user-id live-test \
+  --workspace default \
+  --workspace-file /tmp/agui-live/default/LIVE_SMOKE.txt
+
+.venv/bin/python scripts/live_smoke.py \
+  --engine codex \
+  --base-url http://localhost:8000 \
+  --user-id live-test \
+  --workspace default \
+  --workspace-file /tmp/agui-live/default/LIVE_SMOKE.txt
+```
+
+A passing run prints `{"engine": "...", "threadId": "...", "status": "ok"}`, verifies the tool result and event replay, checks that the file contains exactly `ok`, and removes the file.
+
+No live upstream run has been claimed for this environment: `BAILIAN_API_KEY`, `DEEPSEEK_API_KEY`, and a live LiteLLM master key were not available. The cluster tests above used only the local mock upstream.
+
+## Recovery semantics
+
+- Startup runs database migration before reconciliation.
+- Queued/running work from a previous control-plane process is failed with `EXECUTION_LOST`; it is never automatically replayed.
+- Open interrupts from a previous process are invalidated. Execution after an approval decision is not assumed to have succeeded.
+- Pod loss and approval-time process loss are not recoverable. Such requests return execution-lost/unknown errors rather than reconstructing an approval snapshot.
+- Completed runs and their event histories remain available for replay.
+- Approval and execution deadlines clean up only the affected thread's session and lease.
+
+## Tests and static checks
+
+```bash
+.venv/bin/python -m pytest tests/unit tests/contracts tests/integration -v
+.venv/bin/python -m pytest tests/e2e/test_cluster_smoke.py -v  # requires the running kind cluster and AH_TEST_BASE_URL
+.venv/bin/python -m ruff check src tests scripts
+.venv/bin/python -m mypy src
+```
+
+Ruff and mypy currently report existing and newly identified style/typing debt; they are not claimed as passing. Real upstream compatibility must be established with the live smoke commands above before release.
