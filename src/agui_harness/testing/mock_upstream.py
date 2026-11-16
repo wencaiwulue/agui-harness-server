@@ -27,7 +27,8 @@ def sse(payload, event=None):
 @app.post("/key/generate")
 async def generate(request: Request):
     body = await request.json()
-    return {"key": "mock-virtual-key", "key_name": body["key_name"], "expires": "2099-01-01T00:00:00Z"}
+    alias = body.get("key_name") or body["key_alias"]
+    return {"key": "mock-virtual-key", "key_name": alias, "key_alias": alias, "expires": "2099-01-01T00:00:00Z"}
 
 @app.post("/key/delete")
 async def delete():

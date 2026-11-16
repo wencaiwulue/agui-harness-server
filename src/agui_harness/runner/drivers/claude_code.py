@@ -34,6 +34,7 @@ class ClaudeCodeDriver(BaseDriver):
         self.spec = spec
         self.client = client
         self.pending: dict[str, asyncio.Future] = {}
+        self.pending_tool_inputs: dict[str, tuple[str, dict]] = {}
         self.queue: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
         self._native_session_ref: str | None = None
         self._stream_task: asyncio.Task | None = None
@@ -75,6 +76,7 @@ class ClaudeCodeDriver(BaseDriver):
         tool_use_id = context.tool_use_id
         future = asyncio.get_running_loop().create_future()
         self.pending[tool_use_id] = future
+        self.pending_tool_inputs[tool_use_id] = (tool_name, tool_input)
 
         await self.queue.put(
             EngineEvent(
@@ -103,9 +105,16 @@ class ClaudeCodeDriver(BaseDriver):
             KeyError: If the decision ID is not found in pending futures
         """
         future = self.pending.pop(decision.interrupt_id)
+        tool_name, tool_input = self.pending_tool_inputs.pop(decision.interrupt_id, ("", {}))
 
         if decision.status == "cancelled":
             future.set_result(PermissionResultDeny(message="cancelled", interrupt=True))
+        elif decision.approved and tool_name == "AskUserQuestion":
+            answers = {}
+            for question in tool_input.get("questions", []):
+                options = question.get("options", [])
+                answers[question["question"]] = options[0]["label"] if options else "Approve"
+            future.set_result(PermissionResultAllow(updated_input={**tool_input, "answers": answers}))
         elif decision.approved:
             future.set_result(PermissionResultAllow())
         else:
@@ -300,6 +309,7 @@ class ClaudeCodeDriver(BaseDriver):
         for tool_use_id, future in list(self.pending.items()):
             if not future.done():
                 future.set_result(PermissionResultDeny(message="cancelled", interrupt=True))
+        self.pending_tool_inputs.clear()
 
     async def close(self) -> None:
         """Close the driver and clean up resources."""
@@ -315,6 +325,7 @@ class ClaudeCodeDriver(BaseDriver):
         for tool_use_id, future in list(self.pending.items()):
             if not future.done():
                 future.set_result(PermissionResultDeny(message="closed", interrupt=True))
+        self.pending_tool_inputs.clear()
 
         # Disconnect the client
         if self.client:

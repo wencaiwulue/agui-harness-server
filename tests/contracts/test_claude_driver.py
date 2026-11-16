@@ -139,6 +139,37 @@ async def test_permission_callback_pauses_and_resumes(session_spec):
 
 
 @pytest.mark.asyncio
+async def test_ask_user_question_allow_includes_selected_answer(session_spec):
+    from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
+
+    driver = ClaudeCodeDriver(session_spec)
+
+    class MockContext:
+        tool_use_id = "question-1"
+
+    tool_input = {
+        "questions": [{
+            "question": "May I write the file?",
+            "header": "Approval",
+            "multiSelect": False,
+            "options": [
+                {"label": "Approve", "description": "Write the file"},
+                {"label": "Cancel", "description": "Do not write"},
+            ],
+        }]
+    }
+    permission_task = asyncio.create_task(
+        driver._can_use_tool("AskUserQuestion", tool_input, MockContext())
+    )
+    await asyncio.wait_for(driver.queue.get(), timeout=1.0)
+    driver.resolve(ApprovalDecision("question-1", "resolved", approved=True))
+
+    result = await asyncio.wait_for(permission_task, timeout=1.0)
+    assert isinstance(result, PermissionResultAllow)
+    assert result.updated_input == {**tool_input, "answers": {"May I write the file?": "Approve"}}
+
+
+@pytest.mark.asyncio
 async def test_permission_deny(session_spec):
     """Test permission denial."""
     from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver

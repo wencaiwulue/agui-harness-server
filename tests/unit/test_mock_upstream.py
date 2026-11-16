@@ -3,6 +3,13 @@ from fastapi.testclient import TestClient
 from agui_harness.testing.mock_upstream import app
 
 
+def test_key_generate_returns_revocation_alias():
+    response = TestClient(app).post("/key/generate", json={"key_name": "ah-run-1"})
+    assert response.json()["key_alias"] == "ah-run-1"
+    response = TestClient(app).post("/key/generate", json={"key_alias": "ah-run-2"})
+    assert response.json()["key_alias"] == "ah-run-2"
+
+
 def test_mock_upstream_healthcheck():
     response = TestClient(app).get("/healthz")
     assert response.status_code == 200

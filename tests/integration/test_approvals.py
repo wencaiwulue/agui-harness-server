@@ -407,6 +407,18 @@ async def test_repeated_interrupt_on_resume(approval_service, run_service, store
     run = await store.get_run(second.id)
     assert run.status == RunStatus.INTERRUPTED
 
+    fake_execution.resume_events = [
+        EngineEvent("tool_result", {"id": "tc2", "content": "approved"}),
+        EngineEvent("completed"),
+    ]
+    req2 = {"threadId": first.thread_id, "runId": "resume-run-2", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i2", "status": "resolved", "payload": {"approved": True}}]}
+    await approval_service.start_resume("alice", req2, "resume-hash-2")
+    for _ in range(100):
+        if len(fake_execution.resume_run_ids) >= 2:
+            break
+        await asyncio.sleep(0.01)
+    assert fake_execution.resume_run_ids == [first.id, first.id]
+
 
 @pytest.mark.asyncio
 async def test_expire_due_preserves_interrupted_run_status(approval_service, run_service, store, fake_execution):

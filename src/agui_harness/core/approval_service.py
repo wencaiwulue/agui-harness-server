@@ -18,6 +18,7 @@ class ApprovalService:
             if session.spec and session.spec.lease:
                 await self.credentials.revoke(session.spec.lease)
             del self.runs.execution_for[thread_id]
+            self.runs.execution_origin.pop(thread_id, None)
 
     async def start_resume(self, user_id: str, request: dict, request_hash: str) -> Run:
         thread_id = request["threadId"]
@@ -118,7 +119,7 @@ class ApprovalService:
                 decision.get("payload"),
             )
 
-        self.runs.schedule_resume(run, session, domain_decisions, open_interrupts[0].origin_run_id)
+        self.runs.schedule_resume(run, session, domain_decisions, self.runs.execution_origin[thread_id])
         return run
 
     async def cancel(self, user_id: str, thread_id: str, run_id: str | None = None) -> None:

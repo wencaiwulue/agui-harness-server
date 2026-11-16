@@ -59,3 +59,18 @@ async def test_resolve_converts_json_decisions_to_domain_objects(session_spec):
     assert events[-1].kind == "completed"
     assert driver.decisions == [ApprovalDecision("i1", "resolved", approved=True, message=None)]
     assert "run-1" not in service.paused_runs
+
+
+@pytest.mark.asyncio
+async def test_repeated_interrupt_keeps_run_paused(session_spec):
+    driver = fake_driver()
+    driver.resume_events = [EngineEvent("approval_requested", {
+        "interrupt_id": "i2",
+        "tool_call": {"id": "tc2", "name": "Write", "input": {}},
+    })]
+    service = RunnerService(driver, session_spec)
+
+    events = [event async for event in service.resolve("run-1", [])]
+
+    assert events[-1].kind == "approval_requested"
+    assert "run-1" in service.paused_runs

@@ -145,8 +145,10 @@ GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zstd" \
 `GVISOR_URL` can override the download location. `KEEP_KIND=1` preserves the cluster, namespace, kubeconfig, and runtime assets for debugging. Otherwise all are deleted on exit.
 
 Verified in this worktree:
-- 187 fake-driven tests passed.
+- 190 fake-driven tests passed.
 - The clean kind + gVisor smoke passed for both `claude_code` and `codex`, including approval resume, and passed again after review fixes.
+- Claude live smoke returned `{"engine": "claude_code", "threadId": "live-54bea2b2-b2ed-40a7-9f4e-9c5857a4a240", "status": "ok"}`.
+- Codex live smoke returned `{"engine": "codex", "threadId": "live-ba1fb0b2-97f0-4532-8fb7-7c159f0edb8b", "status": "ok"}`.
 
 ## Live upstream smoke
 
@@ -155,6 +157,7 @@ Live verification requires a running LiteLLM with authorized Bailian/DeepSeek ro
 ```bash
 .venv/bin/python scripts/live_smoke.py \
   --engine claude_code \
+  --model claude-default \
   --base-url http://localhost:8000 \
   --user-id live-test \
   --workspace default \
@@ -162,6 +165,7 @@ Live verification requires a running LiteLLM with authorized Bailian/DeepSeek ro
 
 .venv/bin/python scripts/live_smoke.py \
   --engine codex \
+  --model codex-default \
   --base-url http://localhost:8000 \
   --user-id live-test \
   --workspace default \
@@ -170,7 +174,7 @@ Live verification requires a running LiteLLM with authorized Bailian/DeepSeek ro
 
 A passing run prints `{"engine": "...", "threadId": "...", "status": "ok"}`, verifies the tool result and event replay, checks that the file contains exactly `ok`, and removes the file.
 
-No live upstream run has been claimed for this environment: `BAILIAN_API_KEY`, `DEEPSEEK_API_KEY`, and a live LiteLLM master key were not available. The cluster tests above used only the local mock upstream.
+Live verification used the existing Claude Code-compatible `ANTHROPIC_AUTH_TOKEN` configuration and the Ark `kimi-k3-1-pro-261024` model through a real LiteLLM proxy and temporary PostgreSQL instance. It validates real upstream streaming and tool/approval compatibility; it is not a DeepSeek or Bailian-specific certification. No credential values are stored in this repository.
 
 ## Recovery semantics
 

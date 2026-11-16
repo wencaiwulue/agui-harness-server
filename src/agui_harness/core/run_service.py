@@ -41,6 +41,7 @@ class RunService:
         self.workspace_provider = workspace_provider
         self.settings = settings
         self.execution_for: dict[str, ExecutionSession] = {}  # thread_id -> session for approval pending runs
+        self.execution_origin: dict[str, str] = {}
         self.start_lock = asyncio.Lock()
 
     async def start_prompt(self, user_id: str, request: dict[str, Any], request_hash: str) -> Run:
@@ -221,6 +222,7 @@ class RunService:
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
+                    self.execution_origin.setdefault(run.thread_id, run.id)
                     # Extract interrupt details from the payload
                     payload = engine_event.payload
                     tool_call = payload.get("tool_call", {})
@@ -277,6 +279,7 @@ class RunService:
                 await self.store.revoke_lease(lease.provider_ref)
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
+                    self.execution_origin.pop(run.thread_id, None)
 
     def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
         asyncio.create_task(self._drive_resume(run, session, decisions, origin_run_id))
@@ -296,6 +299,7 @@ class RunService:
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
+                    self.execution_origin.setdefault(run.thread_id, run.id)
                     # Extract interrupt details from the payload
                     payload = engine_event.payload
                     tool_call = payload.get("tool_call", {})
@@ -337,3 +341,4 @@ class RunService:
                     await self.store.revoke_lease(lease.provider_ref)
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
+                    self.execution_origin.pop(run.thread_id, None)

@@ -41,6 +41,8 @@ class RunnerService:
             ]
             terminal = False
             async for event in self.driver.resolve_approval(run_id, domain_decisions):
+                if event.kind == "approval_requested":
+                    self.paused_runs.add(run_id)
                 yield event
                 if event.kind in ("completed", "error", "cancelled"):
                     terminal = True
