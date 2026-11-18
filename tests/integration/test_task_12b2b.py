@@ -252,7 +252,7 @@ async def test_inbox_recovery_service_recovers_pending_event_with_real_workflow(
 
 
 @pytest.mark.asyncio
-async def test_real_blocking_http_cancel_acceptance():
+async def test_real_blocking_http_cancel_acceptance(tmp_path):
     """Requirement 2: REAL blocking HTTP cancel acceptance test.
 
     - Real app/store/Inbox/RunService (fake execution is fine) + Worker
@@ -269,7 +269,7 @@ async def test_real_blocking_http_cancel_acceptance():
     - Use asyncio.wait_for/bounded polling so failures cannot hang
     """
     # Create real store and services
-    store = SQLiteStore("sqlite+aiosqlite:///:memory:")
+    store = SQLiteStore(f"sqlite+aiosqlite:///{tmp_path}/cancel.db")
     await store.migrate()
     await store.create_thread("thread-cancel", "alice", "default", Engine.CLAUDE_CODE, None)
 
@@ -400,8 +400,8 @@ async def test_real_blocking_http_cancel_acceptance():
 
                     assert prompt_event is not None
                     assert cancel_event is not None
-                    assert prompt_event.status in ("cancelled", "done")
-                    assert cancel_event.status in ("done", "cancelled")
+                    await _wait_for_inbox_status(inbox, prompt_event.event_id, "cancelled", timeout_seconds=10.0)
+                    await _wait_for_inbox_status(inbox, cancel_event.event_id, "cancelled", timeout_seconds=10.0)
 
                 # 7. Exactly one cancel event on repeat
                 # Get current cancel event count

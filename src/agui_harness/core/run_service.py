@@ -40,7 +40,7 @@ class RunService:
         self.credentials = credentials
         self.workspace_provider = workspace_provider
         self.settings = settings
-        self.execution_for: dict[str, ExecutionSession] = {}  # thread_id -> session for approval pending runs
+        self.execution_for: dict[str, ExecutionSession] = {}  # thread_id -> active or approval-pending session
         self.execution_origin: dict[str, str] = {}
         self.start_lock = asyncio.Lock()
 
@@ -209,11 +209,12 @@ class RunService:
 
     async def _drive(self, run: Run, session: ExecutionSession, command: StartRunCommand, lease: CredentialLease) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
+        self.execution_for[run.thread_id] = session
         cleanup = True
         saw_terminal = False
         terminal_error: EngineEvent | None = None
         try:
-            await self.store.set_run_status(run.id, RunStatus.RUNNING)
+            await self.store.set_run_status(run.id, RunStatus.RUNNING, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.start_run(session, command):
                 # Check if run was already cancelled - if so, stop processing
@@ -284,28 +285,33 @@ class RunService:
                     run.id,
                     RunStatus.FAILED,
                     terminal_error.payload.get("code", "ENGINE_ERROR"),
+                    preserve_cancelled=True,
                 )
             else:
                 status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
-                await self.store.set_run_status(run.id, status)
+                await self.store.set_run_status(run.id, status, preserve_cancelled=True)
         except HarnessError as error:
             # Check if already cancelled before setting FAILED
             current_run = await self.store.get_run(run.id)
             if not current_run or current_run.status != RunStatus.CANCELLED:
-                await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
+                await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
                 await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
         except Exception:
             # Check if already cancelled before setting FAILED
             current_run = await self.store.get_run(run.id)
             if not current_run or current_run.status != RunStatus.CANCELLED:
                 # Catch non-HarnessError exceptions
-                await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
+                await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR", preserve_cancelled=True)
                 await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:
             if cleanup:
                 await self.execution.close(session)
                 await self.credentials.revoke(lease)
-                await self.store.revoke_lease(lease.provider_ref)
+                try:
+                    await self.store.revoke_lease(lease.provider_ref)
+                except HarnessError as error:
+                    if error.code != "NOT_FOUND":
+                        raise
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
                     self.execution_origin.pop(run.thread_id, None)
@@ -395,11 +401,12 @@ class RunService:
 
     async def _drive_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
+        self.execution_for[run.thread_id] = session
         cleanup = True
         saw_terminal = False
         terminal_error: EngineEvent | None = None
         try:
-            await self.store.set_run_status(run.id, RunStatus.RUNNING)
+            await self.store.set_run_status(run.id, RunStatus.RUNNING, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.resume_run(session, origin_run_id, decisions):
                 if engine_event.kind in {"completed", "error"}:
@@ -430,15 +437,16 @@ class RunService:
                     run.id,
                     RunStatus.FAILED,
                     terminal_error.payload.get("code", "ENGINE_ERROR"),
+                    preserve_cancelled=True,
                 )
             else:
                 status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
-                await self.store.set_run_status(run.id, status)
+                await self.store.set_run_status(run.id, status, preserve_cancelled=True)
         except HarnessError as error:
-            await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
+            await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
         except Exception:
-            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
+            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR", preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:
             if cleanup:

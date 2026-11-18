@@ -164,6 +164,13 @@ async def execute_turn(event: dict) -> str:
             else:
                 thread_id = None
             await services.approvals.cancel(user_id, thread_id, run_id)
+            if run_id is not None and hasattr(services.inbox, "get_active_for_run"):
+                original_event = await services.inbox.get_active_for_run(run_id)
+                if original_event is not None:
+                    try:
+                        await services.inbox.mark_cancelled(original_event["event_id"], workflow_run_id)
+                    except FencedExecutionError:
+                        pass
             if event_id is not None:
                 await services.inbox.mark_cancelled(event_id, workflow_run_id)
             return RunStatus.CANCELLED.value

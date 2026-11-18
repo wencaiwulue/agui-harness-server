@@ -78,6 +78,21 @@ class InboxStore:
                 return None
             return _extract_row_values(row)
 
+    async def get_active_for_run(self, run_id: str) -> dict[str, Any] | None:
+        """Return the non-cancel event awaiting terminal completion for a run."""
+        async with AsyncSession(self.store.engine) as session:
+            row = await session.scalar(
+                select(InboxEventRow)
+                .where(
+                    InboxEventRow.run_id == run_id,
+                    InboxEventRow.event_type != "cancel",
+                    InboxEventRow.status.in_(("dispatched", "running")),
+                )
+                .order_by(InboxEventRow.created_at.desc())
+                .limit(1)
+            )
+            return _extract_row_values(row) if row is not None else None
+
     async def mark_dispatched(self, event_id: str, workflow_run_id: str | None) -> bool:
         """Mark an event as dispatched (picked up by a worker).
 

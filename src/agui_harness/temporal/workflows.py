@@ -54,6 +54,7 @@ class AgentThreadWorkflow:
         self._pending_followups: list[tuple[datetime, dict]] = []
         # Track the currently running activity handle for active cancellation
         self._current_activity_handle: ActivityHandle | None = None
+        self._cancel_activity_handle: ActivityHandle | None = None
         # Track whether a cancel is pending (from a cancel event)
         self._cancel_pending: bool = False
 
@@ -87,14 +88,6 @@ class AgentThreadWorkflow:
             # Process any queued events
             while self._event_queue:
                 event = self._event_queue.pop(0)
-
-                # If this is a cancel event, trigger active cancellation first
-                if event["event_type"] == "cancel":
-                    if self._current_activity_handle is not None:
-                        # Cancel the currently running activity
-                        await self._current_activity_handle.cancel()
-                        # Set flag so the activity cancellation is not confused with workflow cancellation
-                        self._cancel_pending = True
 
                 # Handle followup scheduling specially
                 if event["event_type"] == "followup":
@@ -149,6 +142,14 @@ class AgentThreadWorkflow:
                 finally:
                     self._current_activity_handle = None
                 self._processed_count += 1
+                if self._cancel_activity_handle is not None:
+                    try:
+                        self._last_status = await self._cancel_activity_handle
+                    except ActivityError:
+                        self._last_status = RunStatus.FAILED.value
+                    self._processed_count += 1
+                    self._cancel_activity_handle = None
+                    self._cancel_pending = False
 
             # Wait for something to happen
             # Calculate the timeout based on earliest followup
@@ -179,7 +180,19 @@ class AgentThreadWorkflow:
 
         Cancel events trigger active cancellation of the current activity.
         """
-        self._event_queue.append(event)
+        if event["event_type"] == "cancel" and self._current_activity_handle is not None:
+            # Start one out-of-band cancel activity so the backend is released
+            # while the main loop is awaiting the current activity.
+            self._cancel_pending = True
+            if self._cancel_activity_handle is None:
+                self._cancel_activity_handle = workflow.start_activity(
+                    execute_turn,
+                    event,
+                    start_to_close_timeout=timedelta(seconds=30),
+                )
+            self._current_activity_handle.cancel()
+        else:
+            self._event_queue.append(event)
 
     @workflow.query
     def last_status(self) -> str | None:

@@ -180,7 +180,12 @@ class SQLiteStore(StateStore):
             return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def set_run_status(
-        self, run_id: str, status: RunStatus, error_code: str | None = None
+        self,
+        run_id: str,
+        status: RunStatus,
+        error_code: str | None = None,
+        *,
+        preserve_cancelled: bool = False,
     ) -> Run:
         await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
@@ -188,11 +193,21 @@ class SQLiteStore(StateStore):
                 row = await session.get(RunRow, run_id)
                 if row is None:
                     raise HarnessError("NOT_FOUND", "Run not found", 404)
-                row.status = status
-                row.error_code = error_code
-                # Set started_at when transitioning to RUNNING
-                if status == RunStatus.RUNNING and row.started_at is None:
-                    row.started_at = func.now()
+                if preserve_cancelled:
+                    values: dict[str, Any] = {"status": status, "error_code": error_code}
+                    if status == RunStatus.RUNNING and row.started_at is None:
+                        values["started_at"] = func.now()
+                    await session.execute(
+                        update(RunRow)
+                        .where(RunRow.id == run_id, RunRow.status != RunStatus.CANCELLED)
+                        .values(**values)
+                    )
+                    await session.refresh(row)
+                else:
+                    row.status = status
+                    row.error_code = error_code
+                    if status == RunStatus.RUNNING and row.started_at is None:
+                        row.started_at = func.now()
                 return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def count_active_runs(self, user_id: str) -> int:
