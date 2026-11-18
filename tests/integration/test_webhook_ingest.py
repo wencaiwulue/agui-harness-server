@@ -436,6 +436,118 @@ async def test_webhook_accepts_once_and_rejects_duplicates_with_inbox(store):
 
 
 @pytest.mark.asyncio
+async def test_inbox_event_shape_consistency(store):
+    """Test that new insert and duplicate read return identical dictionary shapes."""
+    from agui_harness.store.inbox import InboxStore
+    from agui_harness.domain import Engine
+
+    # Create real thread in store
+    await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
+
+    inbox = InboxStore(store)
+
+    # First insert
+    event1, duplicate1 = await inbox.create_webhook_event(
+        source="github",
+        user_id="alice",
+        thread_id="t1",
+        source_event_id="shape-test-1",
+        request_hash="hash-shape",
+        prompt="test shape"
+    )
+    assert duplicate1 is False
+
+    # Verify all fields present and valid
+    assert "event_id" in event1
+    assert "event_type" in event1
+    assert "user_id" in event1
+    assert "thread_id" in event1
+    assert "run_id" in event1
+    assert "source" in event1
+    assert "source_event_id" in event1
+    assert "request_hash" in event1
+    assert "payload_json" in event1
+    assert "status" in event1
+    assert "available_at" in event1
+    assert "created_at" in event1
+
+    # Verify timestamps are properly formatted (not None for new inserts)
+    assert event1["created_at"] is not None
+    assert isinstance(event1["created_at"], str)
+
+    # Duplicate read
+    event2, duplicate2 = await inbox.create_webhook_event(
+        source="github",
+        user_id="alice",
+        thread_id="t1",
+        source_event_id="shape-test-1",
+        request_hash="hash-shape",
+        prompt="test shape"
+    )
+    assert duplicate2 is True
+
+    # Verify identical shapes and values
+    assert event2["event_id"] == event1["event_id"]
+    assert event2["source_event_id"] == event1["source_event_id"]
+    assert event2["request_hash"] == event1["request_hash"]
+    assert event2["status"] == event1["status"]
+    assert event2["created_at"] == event1["created_at"]
+    assert event2["payload_json"] == event1["payload_json"]
+
+
+@pytest.mark.asyncio
+async def test_followup_event_duplicate_detection(store):
+    """Test followup event deduplication with forced collision using explicit source_event_id."""
+    from agui_harness.store.inbox import InboxStore
+    from agui_harness.domain import Engine
+    from datetime import datetime, timedelta, timezone
+
+    # Create real thread in store
+    await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
+
+    inbox = InboxStore(store)
+
+    run_at = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+
+    # First insert
+    event1, duplicate1 = await inbox.create_followup_event(
+        user_id="alice",
+        thread_id="t1",
+        run_at=run_at,
+        prompt="followup test",
+        request_hash="hash-followup",
+        source_event_id="fixed-followup-id-123"
+    )
+    assert duplicate1 is False
+
+    # Attempt duplicate insert with same source_event_id
+    event2, duplicate2 = await inbox.create_followup_event(
+        user_id="alice",
+        thread_id="t1",
+        run_at=run_at,
+        prompt="followup test (duplicate)",
+        request_hash="hash-followup-2",
+        source_event_id="fixed-followup-id-123"
+    )
+    assert duplicate2 is True
+
+    # Verify same event returned
+    assert event2["event_id"] == event1["event_id"]
+
+    # Verify only one row in database
+    async with AsyncSession(store.engine) as session:
+        from agui_harness.store.inbox_models import InboxEventRow
+        result = await session.scalars(
+            select(InboxEventRow).where(
+                InboxEventRow.source == "followup",
+                InboxEventRow.source_event_id == "fixed-followup-id-123"
+            )
+        )
+        rows = result.all()
+        assert len(rows) == 1
+
+
+@pytest.mark.asyncio
 async def test_webhook_inbox_commit_failure_prevents_signal(store):
     """Test that database failure prevents sending Temporal signal."""
     from agui_harness.api.app import create_app

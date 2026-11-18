@@ -276,6 +276,25 @@ def test_api_create_followup():
     app = create_app(runs=mock_runs, approvals=mock_approvals)
     app.state.temporal_client = MagicMock()
 
+    # Mock the inbox
+    mock_inbox = MagicMock()
+    mock_event = {
+        "event_id": "test-event-id",
+        "event_type": "followup",
+        "user_id": "alice",
+        "thread_id": "t1",
+        "run_id": "test-run-id",
+        "source": "followup",
+        "source_event_id": "test-event-id",
+        "request_hash": "testhash",
+        "payload_json": {"prompt": "follow up later", "run_at": "2026-01-01T12:00:00Z"},
+        "status": "pending",
+        "available_at": None,
+        "created_at": "2026-01-01T12:00:00Z"
+    }
+    mock_inbox.create_followup_event = AsyncMock(return_value=(mock_event, False))
+    app.state.inbox = mock_inbox
+
     client = TestClient(app)
 
     # Mock start_or_signal
@@ -323,6 +342,25 @@ def test_api_followup_validation():
     # Create app with settings that enable always-on
     app = create_app(runs=mock_runs, approvals=mock_approvals)
     app.state.temporal_client = MagicMock()
+
+    # Mock the inbox
+    mock_inbox = MagicMock()
+    mock_event = {
+        "event_id": "test-event-id",
+        "event_type": "followup",
+        "user_id": "alice",
+        "thread_id": "t1",
+        "run_id": "test-run-id",
+        "source": "followup",
+        "source_event_id": "test-event-id",
+        "request_hash": "testhash",
+        "payload_json": {"prompt": "test", "run_at": "2026-01-01T12:00:00Z"},
+        "status": "pending",
+        "available_at": None,
+        "created_at": "2026-01-01T12:00:00Z"
+    }
+    mock_inbox.create_followup_event = AsyncMock(return_value=(mock_event, False))
+    app.state.inbox = mock_inbox
 
     client = TestClient(app)
 

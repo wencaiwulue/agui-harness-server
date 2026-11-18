@@ -47,8 +47,8 @@ async def create_followup(thread_id: str, body: dict, request: Request):
     if inbox is None:
         raise HarnessError("INTERNAL_ERROR", "inbox store not configured", 500)
 
-    # Create event in inbox first
-    event_dict = await inbox.create_followup_event(
+    # Create event in inbox first (followups don't deduplicate by default)
+    event_dict, _ = await inbox.create_followup_event(
         user_id=user_id,
         thread_id=thread_id,
         run_at=run_at,
