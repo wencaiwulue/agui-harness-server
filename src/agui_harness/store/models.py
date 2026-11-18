@@ -11,9 +11,23 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.orm import declarative_base
-from sqlalchemy.dialects.sqlite import JSON
+from sqlalchemy.dialects.sqlite import JSON as SQLiteJSON
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.types import TypeDecorator, JSON
 
 from agui_harness.domain import Engine, RunKind, RunStatus, InterruptStatus, ExecutionSessionStatus
+
+
+class DialectAgnosticJSON(TypeDecorator):
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(JSONB())
+        elif dialect.name == "sqlite":
+            return dialect.type_descriptor(SQLiteJSON())
+        return dialect.type_descriptor(JSON())
 
 Base = declarative_base()
 
@@ -51,7 +65,7 @@ class EventRow(Base):
     seq = Column(Integer, primary_key=True)
     run_id = Column(String, nullable=False, index=True)
     type = Column(String, nullable=False)
-    payload_json = Column(JSON, nullable=False)
+    payload_json = Column(DialectAgnosticJSON, nullable=False)
     created_at = Column(DateTime, nullable=False, server_default=func.now())
 
 
@@ -63,8 +77,8 @@ class InterruptRow(Base):
     origin_run_id = Column(String, nullable=False)
     tool_call_id = Column(String, nullable=False)
     engine_ref = Column(String, nullable=False)
-    request_json = Column(JSON, nullable=False)
-    response_json = Column(JSON, nullable=True)
+    request_json = Column(DialectAgnosticJSON, nullable=False)
+    response_json = Column(DialectAgnosticJSON, nullable=True)
     status = Column(Enum(InterruptStatus), nullable=False, default=InterruptStatus.OPEN)
     resolution_run_id = Column(String, nullable=True)
     expires_at = Column(DateTime, nullable=False)

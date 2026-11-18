@@ -22,7 +22,11 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
     from kubernetes import client, config
 
     # Create real store and credentials
-    store = SQLiteStore(settings.database_url)
+    if settings.database_url.startswith("postgresql"):
+        from agui_harness.store.postgres import PostgresStore
+        store = PostgresStore(settings.database_url)
+    else:
+        store = SQLiteStore(settings.database_url)
     credentials = LiteLLMCredentialBroker(settings.litellm_base_url, settings.litellm_master_key)
 
     # Load Kubernetes config
