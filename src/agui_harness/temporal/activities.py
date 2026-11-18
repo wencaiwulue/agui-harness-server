@@ -19,10 +19,9 @@ async def execute_turn(event: dict) -> str:
             event["payload"]["request_hash"],
         )
     else:
-        # Unsupported event type - non-retryable failure
+        # Unsupported event type - marked non-retryable via workflow RetryPolicy
         raise ApplicationError(
             f"unsupported event type: {event['event_type']}",
             type="InvalidEventType",
-            non_retryable=True,
         )
     return run.status.value
