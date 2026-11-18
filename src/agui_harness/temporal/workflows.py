@@ -1,9 +1,43 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, CancelledError
 from agui_harness.temporal.activities import execute_turn
 from agui_harness.domain import RunStatus
+
+
+def next_followup_time(run_at: str, now: datetime) -> datetime:
+    """
+    Validate and parse a follow-up time.
+
+    Args:
+        run_at: RFC3339 timestamp string
+        now: Current datetime (must be timezone-aware)
+
+    Returns:
+        Timezone-aware UTC datetime for the follow-up
+
+    Raises:
+        ValueError: If validation fails
+    """
+    if now.tzinfo is None:
+        raise ValueError("now must include timezone")
+
+    # Parse run_at, handling Z as +00:00
+    target_str = run_at.replace("Z", "+00:00")
+    target = datetime.fromisoformat(target_str)
+
+    if target.tzinfo is None:
+        raise ValueError("run_at must include timezone")
+
+    if target.tzinfo.utcoffset(target) != timedelta(0):
+        raise ValueError("run_at must be in UTC")
+
+    if target <= now:
+        raise ValueError("run_at must be in the future")
+
+    # Normalize to UTC (though it already should be)
+    return target.astimezone(timezone.utc)
 
 
 @workflow.defn
@@ -12,41 +46,85 @@ class AgentThreadWorkflow:
         self._event_queue: list[dict] = []
         self._last_status: str | None = None
         self._processed_count: int = 0
+        # Track pending followups: list of (target_time, original_event)
+        self._pending_followups: list[tuple[datetime, dict]] = []
 
     @workflow.run
     async def run(self, first_event: dict | None = None) -> None:
         """Persistent workflow that processes events from a queue.
 
         Workflow stays alive indefinitely, processing events one at a time.
+        Follow-up timers don't block later events from processing.
         """
         if first_event is not None:
             self._event_queue.append(first_event)
 
         while True:
+            # Check for due followups first
+            now = workflow.now()
+            still_pending = []
+            for target, event in self._pending_followups:
+                if target <= now:
+                    due_event = {
+                        **event,
+                        "event_type": "followup_due",
+                        "source": "followup",
+                    }
+                    self._event_queue.append(due_event)
+                else:
+                    still_pending.append((target, event))
+            self._pending_followups = still_pending
+
             # Process any queued events
             while self._event_queue:
                 event = self._event_queue.pop(0)
+
+                # Handle followup scheduling specially
+                if event["event_type"] == "followup":
+                    target = next_followup_time(event["run_at"], workflow.now())
+                    self._pending_followups.append((target, event))
+                    continue
+
+                # Process normal events
                 try:
                     status = await workflow.execute_activity(
                         execute_turn,
                         event,
                         start_to_close_timeout=timedelta(hours=1),
                         retry_policy=RetryPolicy(
-                            maximum_attempts=0,  # Unlimited attempts for transient failures
+                            maximum_attempts=0,
                             non_retryable_error_types=["InvalidEventType"],
                         ),
                     )
                     self._last_status = status
                 except ActivityError:
-                    # Activity failed (including non-retryable invalid event types)
                     self._last_status = RunStatus.FAILED.value
                 except CancelledError:
-                    # Let cancellation propagate to terminate the workflow
                     raise
                 self._processed_count += 1
 
-            # Wait for more events (or workflow cancellation)
-            await workflow.wait_condition(lambda: len(self._event_queue) > 0)
+            # Wait for something to happen - always use wait_condition
+            # because it will wake up immediately when a signal arrives
+            if not self._pending_followups:
+                # No timers - just wait for a signal indefinitely
+                await workflow.wait_condition(lambda: len(self._event_queue) > 0)
+            else:
+                # Find the earliest timer
+                earliest = min(t for t, _ in self._pending_followups)
+                # Wait for either a signal OR the timer to be due
+                # We use a wait_condition that checks both
+                timeout_reached = False
+                try:
+                    # Calculate the timeout
+                    timeout_seconds = max(0.001, (earliest - workflow.now()).total_seconds())
+                    # Wait for new events with that timeout
+                    await workflow.wait_condition(
+                        lambda: len(self._event_queue) > 0,
+                        timeout=timeout_seconds
+                    )
+                except RuntimeError:
+                    # Timeout - means the wait timed out (timer might be due now)
+                    timeout_reached = True
 
     @workflow.signal
     def submit(self, event: dict) -> None:

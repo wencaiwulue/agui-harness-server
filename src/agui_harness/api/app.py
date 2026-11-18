@@ -29,11 +29,18 @@ def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
         from agui_harness.core.bootstrap import build_services
         settings = Settings()
         runs, approvals, recovery = build_services(settings)
+    else:
+        # Get settings from the runs service if available
+        settings = getattr(runs, 'settings', None)
+        if settings is None:
+            from agui_harness.config import Settings
+            settings = Settings()
 
     app = FastAPI(lifespan=lifespan)
     app.state.runs = runs
     app.state.approvals = approvals
     app.state.recovery = recovery
+    app.state.settings = settings
 
     @app.exception_handler(HarnessError)
     async def harness_error_handler(request: Request, exc: HarnessError):
@@ -52,5 +59,10 @@ def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
 
     from agui_harness.api.routes import router
     app.include_router(router)
+
+    # Include followups router only if always_on is enabled
+    if settings.always_on_enabled:
+        from agui_harness.api.followups import router as followups_router
+        app.include_router(followups_router)
 
     return app
