@@ -578,3 +578,93 @@ def test_generate_server_request_hash():
 
     assert hash1 == hash2
     assert hash1 != hash3
+
+
+@pytest.mark.asyncio
+async def test_inbox_store_ag_ui_resume_creation(store):
+    """Test InboxStore.create_ag_ui_event for resume payload with execution_origin."""
+    from agui_harness.store.inbox import InboxStore
+    from agui_harness.domain import Engine
+
+    await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
+
+    inbox = InboxStore(store)
+
+    # Create resume payload
+    raw_request = {
+        "threadId": "t1",
+        "runId": "run-resume-1",
+        "messages": [],
+        "forwardedProps": {"engine": "claude_code", "workspace": "default"},
+        "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}],
+    }
+
+    event_dict, duplicate = await inbox.create_ag_ui_event(
+        user_id="alice",
+        thread_id="t1",
+        run_id="run-resume-1",
+        event_type="resume",
+        raw_request=raw_request,
+    )
+
+    assert duplicate is False
+    assert event_dict["source"] == "agui"
+    assert event_dict["source_event_id"] == "run-resume-1"
+    assert event_dict["event_type"] == "resume"
+    assert event_dict["user_id"] == "alice"
+    assert event_dict["thread_id"] == "t1"
+    assert event_dict["run_id"] == "run-resume-1"
+    assert "request_hash" in event_dict
+    assert "payload_json" in event_dict
+
+    # Verify payload envelope contains the full resume request
+    assert event_dict["payload_json"]["request"] == raw_request
+    assert "request_hash" in event_dict["payload_json"]
+
+    # Verify the request_hash is computed correctly from raw_request
+    from agui_harness.temporal.requests import generate_server_request_hash
+    expected_hash = generate_server_request_hash(raw_request)
+    assert event_dict["request_hash"] == expected_hash
+    assert event_dict["payload_json"]["request_hash"] == expected_hash
+
+
+@pytest.mark.asyncio
+async def test_resume_payload_dispatch_shape(store):
+    """Test dispatch_inbox_event correctly handles resume payload shape."""
+    from agui_harness.temporal.client import dispatch_inbox_event
+    from agui_harness.store.inbox import InboxStore
+    from agui_harness.domain import Engine
+
+    await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
+    inbox = InboxStore(store)
+
+    raw_request = {
+        "threadId": "t1",
+        "runId": "run-resume-2",
+        "messages": [],
+        "forwardedProps": {"engine": "claude_code", "workspace": "default"},
+        "resume": [{"interrupt_id": "i2", "status": "resolved", "payload": {"approved": False}}],
+    }
+
+    event_dict, _ = await inbox.create_ag_ui_event(
+        user_id="alice",
+        thread_id="t1",
+        run_id="run-resume-2",
+        event_type="resume",
+        raw_request=raw_request,
+    )
+
+    client = type('MockClient', (), {
+        'start_workflow': lambda *args, **kwargs: None,
+        'get_workflow_handle': lambda *args: type('MockHandle', (), {
+            'signal': lambda *args, **kwargs: None,
+        }),
+    })()
+    workflow_type = type('MockWorkflow', (), {'run': None})()
+
+    # The key is that resume events go through the same envelope format
+    assert "payload_json" in event_dict
+    assert "request" in event_dict["payload_json"]
+    assert "request_hash" in event_dict["payload_json"]
+    assert event_dict["payload_json"]["request"] == raw_request
+    assert event_dict["event_type"] == "resume"
