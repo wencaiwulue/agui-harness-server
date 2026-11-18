@@ -78,7 +78,10 @@ async def start_run(body: RunAgentInput, request: Request):
 
         # Verify request_hash matches if not terminal yet
         if existing_run.status not in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.INTERRUPTED):
-            # Check inbox for existing event if no Run request_hash
+            # First check existing_run.request_hash (primary source)
+            if existing_run.request_hash != request_hash:
+                raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists with different request", 409)
+            # If no request_hash on run (backward compatibility), check inbox
             inbox = getattr(request.app.state, "inbox", None)
             if inbox:
                 try:
@@ -132,46 +135,8 @@ async def start_run(body: RunAgentInput, request: Request):
         )
     except HarnessError:
         raise
-    except Exception as e:
-        # If inbox creation fails with a domain error (like invalid engine),
-        # create FAILED run with RUN_ERROR event to terminate the SSE stream
-        # First verify thread exists for user
-        thread = await request.app.state.runs.store.get_thread(body.threadId)
-        if thread is None or thread.user_id != user_id:
-            raise HarnessError("FORBIDDEN", "Not your thread", 403)
-
-        # Create FAILED run and RUN_ERROR event only for domain/validation errors
-        # For DB/infrastructure errors, just re-raise
-        error_code = getattr(e, "code", "INTERNAL_ERROR") if hasattr(e, "code") else "INTERNAL_ERROR"
-        try:
-            failed_run = await request.app.state.runs.store.create_run(
-                body.runId,
-                body.threadId,
-                RunKind.RESUME if body.resume else RunKind.PROMPT,
-                request_hash
-            )
-            await request.app.state.runs.store.set_run_status(
-                body.runId,
-                RunStatus.FAILED,
-                error_code
-            )
-            await request.app.state.runs.store.append_event(
-                failed_run,
-                "RUN_ERROR",
-                {
-                    "type": "RUN_ERROR",
-                    "code": error_code,
-                    "message": str(e) if hasattr(e, "message") else "An error occurred"
-                }
-            )
-            # Also mark inbox event as error if it was created
-            if hasattr(request.app.state, "inbox") and 'inbox_event' in locals():
-                try:
-                    await request.app.state.inbox.mark_error(inbox_event["event_id"], None, error_code)
-                except Exception:
-                    pass
-        except Exception:
-            pass
+    except Exception:
+        # DB/infrastructure error during create_ag_ui_event - don't create failed run
         raise
 
     if not duplicate:

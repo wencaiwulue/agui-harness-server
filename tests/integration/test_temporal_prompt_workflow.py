@@ -402,13 +402,8 @@ async def test_task_12b2_http_api_acceptance():
             assert persisted_run.status == RunStatus.SUCCEEDED
 
             # Wait for the workflow to process the event
-            handle = None
-            try:
-                handle = env.client.get_workflow_handle(workflow_id)
-                await _wait_for_processed(handle, 1, RunStatus.SUCCEEDED.value)
-            except Exception:
-                # Workflow might not exist - that's okay
-                pass
+            handle = env.client.get_workflow_handle(workflow_id)
+            await _wait_for_processed(handle, 1, RunStatus.SUCCEEDED.value)
 
             # Find inbox event and poll until it's exactly "done"
             from sqlalchemy.ext.asyncio import AsyncSession
@@ -427,12 +422,8 @@ async def test_task_12b2_http_api_acceptance():
             await _wait_for_inbox_status(inbox, inbox_event_id, "done")
 
             # Get workflow processed count after first request
-            try:
-                if handle:
-                    first_processed = await handle.query("processed_event_count")
-            except Exception:
-                # Workflow might not exist - that's okay
-                pass
+            first_processed = await handle.query("processed_event_count")
+            assert first_processed == 1
 
             # Second POST with same body - should replay SSE without new workflow activity
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -450,12 +441,8 @@ async def test_task_12b2_http_api_acceptance():
                 assert "RUN_FINISHED" in stream_text2
 
             # Verify workflow processed count didn't increase (no new activity)
-            second_processed = first_processed
-            try:
-                if handle:
-                    second_processed = await handle.query("processed_event_count")
-            except Exception:
-                pass
+            second_processed = await handle.query("processed_event_count")
+            assert second_processed == 1
 
             # RUN_ID_CONFLICT via real HTTP POST - different thread_id
             conflict_payload = {
@@ -484,7 +471,6 @@ async def test_task_12b2_http_api_acceptance():
                 pass
 
     # Now test invalid-engine case - real HTTP request, no pre-created FAILED run
-    # Create new store for clean state
     store2 = SQLiteStore("sqlite+aiosqlite:///:memory:")
     await store2.migrate()
     await store2.create_thread("thread-invalid", "alice", "default", Engine.CLAUDE_CODE, None)
@@ -504,40 +490,122 @@ async def test_task_12b2_http_api_acceptance():
             temporal_client=env2.client
         )
 
-        # POST with invalid engine (different from thread's engine) - should trigger ENGINE_MISMATCH
-        invalid_payload = {
-            "threadId": "thread-invalid",
-            "runId": "run-invalid-1",
-            "messages": [],
-            "forwardedProps": {"engine": "codex", "workspace": "default"},  # Different from CLAUDE_CODE
-        }
+        # Start worker for env2
+        async with Worker(
+            env2.client,
+            task_queue="test-queue-http",
+            workflows=[AgentThreadWorkflow],
+            activities=[execute_turn],
+        ):
+            # POST with invalid engine (different from thread's engine) - should trigger ENGINE_MISMATCH
+            invalid_payload = {
+                "threadId": "thread-invalid",
+                "runId": "run-invalid-1",
+                "messages": [],
+                "forwardedProps": {"engine": "codex", "workspace": "default"},  # Different from CLAUDE_CODE
+            }
 
-        async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client:
-            invalid_response = await client.post(
-                "/v1/agui/runs",
-                headers={"X-User-ID": "alice"},
-                json=invalid_payload,
-                timeout=30.0
-            )
-            # Should return 200 and stream RUN_ERROR
-            assert invalid_response.status_code == 200
-            invalid_text = invalid_response.text
-            assert "RUN_ERROR" in invalid_text
-            assert "RUN_FINISHED" in invalid_text
-            assert "FAILED" in invalid_text
+            async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client:
+                invalid_response = await client.post(
+                    "/v1/agui/runs",
+                    headers={"X-User-ID": "alice"},
+                    json=invalid_payload,
+                    timeout=30.0
+                )
+                # Should return 200 and stream RUN_ERROR
+                assert invalid_response.status_code == 200
+                invalid_text = invalid_response.text
+                assert "RUN_ERROR" in invalid_text
+                assert "ENGINE_MISMATCH" in invalid_text
+                assert '"threadId":"thread-invalid"' in invalid_text
+                assert '"runId":"run-invalid-1"' in invalid_text
 
-        # Verify the FAILED run state is correct
-        verify_failed = await store2.get_run("run-invalid-1")
-        assert verify_failed is not None
-        assert verify_failed.status == RunStatus.FAILED
-        assert verify_failed.error_code == "INVALID_ENGINE"
+            # Verify the FAILED run state is correct
+            verify_failed = await store2.get_run("run-invalid-1")
+            assert verify_failed is not None
+            assert verify_failed.status == RunStatus.FAILED
+            assert verify_failed.error_code == "ENGINE_MISMATCH"
 
-        # Verify inbox event is marked as error
-        async with AsyncSession(store2.engine) as session:
-            result = await session.execute(
-                select(InboxEventRow).where(InboxEventRow.source_event_id == "run-invalid-1")
-            )
-            inbox_events = result.scalars().all()
-            if inbox_events:
-                # If inbox event was created, it should be marked as error
-                await _wait_for_inbox_status(inbox2, inbox_events[0].event_id, "error")
+
+@pytest.mark.asyncio
+async def test_task_12b2_dispatch_failure_leaves_event_pending():
+    """Test that dispatch failure leaves event pending and returns SSE stream normally."""
+    # Create real store and services
+    store = SQLiteStore("sqlite+aiosqlite:///:memory:")
+    await store.migrate()
+
+    # Create thread
+    await store.create_thread("thread-dispatch", "alice", "default", Engine.CLAUDE_CODE, None)
+
+    # Build real services with fake execution
+    execution = FakeExecutionBackend([
+        EngineEvent("text_delta", {"text": "Hello World"}),
+        EngineEvent("completed"),
+    ])
+    credentials = FakeCredentialBroker()
+    workspace_provider = PvcWorkspaceProvider(pvc_prefix="ah-test", named={})
+    settings = Settings(
+        always_on_enabled=True,
+        litellm_master_key="fake-key",
+        temporal_task_queue="test-queue-dispatch",
+    )
+    runs = RunService(store, execution, credentials, workspace_provider, settings)
+    approvals = ApprovalService(store, runs, execution, credentials)
+
+    # Build inbox store
+    inbox = InboxStore(store)
+
+    # Create a mock Temporal client that fails on dispatch
+    class MockFailingTemporalClient:
+        async def start_workflow(self, *args, **kwargs):
+            raise Exception("Temporal connection failed")
+
+        def get_workflow_handle(self, *args, **kwargs):
+            # This will be called when streaming events
+            raise Exception("Workflow not found")
+
+    mock_client = MockFailingTemporalClient()
+
+    # Configure services - BEFORE creating app
+    configure_services(runs, approvals, inbox)
+
+    # Create app with our failing client
+    app = create_app(
+        runs=runs,
+        approvals=approvals,
+        temporal_client=mock_client
+    )
+
+    # POST request
+    payload = {
+        "threadId": "thread-dispatch",
+        "runId": "run-dispatch-1",
+        "messages": [{"role": "user", "content": "hello"}],
+        "forwardedProps": {"engine": "claude_code", "workspace": "default"},
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/agui/runs",
+            headers={"X-User-ID": "alice"},
+            json=payload,
+            timeout=30.0
+        )
+        # Should return 200 and SSE stream (not 503) - AG-UI handles pending state
+        assert response.status_code == 200
+
+    # Verify inbox event was created and is still pending
+    async with AsyncSession(store.engine) as session:
+        from sqlalchemy import select
+        from agui_harness.store.inbox_models import InboxEventRow
+        result = await session.execute(
+            select(InboxEventRow).where(InboxEventRow.source_event_id == "run-dispatch-1")
+        )
+        row = result.scalar_one_or_none()
+        assert row is not None
+        assert row.status == "pending"  # Still pending for recovery
+        assert row.workflow_run_id is None  # Not dispatched
+
+    # Verify run was NOT created yet (worker will create it when processing)
+    verify_run = await store.get_run("run-dispatch-1")
+    assert verify_run is None

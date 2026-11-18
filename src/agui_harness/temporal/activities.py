@@ -278,9 +278,28 @@ async def execute_turn(event: dict) -> str:
         )
 
     except HarnessError as e:
-        # HarnessError is non-retryable - mark inbox error only if we own it
+        # HarnessError is non-retryable - create FAILED run/RUN_ERROR if needed
+        from agui_harness.domain import RunKind
         if event_id is not None:
             try:
+                if run_id is not None:
+                    # Check if run already exists
+                    existing_run = await services.runs.store.get_run(run_id)
+                    if not existing_run:
+                        # Create failed run
+                        failed_run = await services.runs.store.create_run(
+                            run_id,
+                            event["thread_id"],
+                            RunKind.RESUME if event["event_type"] == "resume" else RunKind.PROMPT,
+                            request_hash
+                        )
+                        await services.runs.store.set_run_status(run_id, RunStatus.FAILED, e.code)
+                        await services.runs.store.append_event(
+                            failed_run,
+                            "RUN_ERROR",
+                            {"type": "RUN_ERROR", "code": e.code, "message": e.message, "threadId": event["thread_id"], "runId": run_id}
+                        )
+                # Mark inbox error
                 await services.inbox.mark_error(event_id, workflow_run_id, e.code)
             except FencedExecutionError:
                 pass
