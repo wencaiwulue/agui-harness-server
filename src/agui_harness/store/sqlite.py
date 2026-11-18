@@ -30,6 +30,8 @@ from agui_harness.store.models import (
     ExecutionSessionRow,
     CredentialLeaseRow,
 )
+# Import inbox models to ensure they're registered with Base.metadata
+from agui_harness.store import inbox_models
 
 
 def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:

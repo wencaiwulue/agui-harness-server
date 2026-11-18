@@ -22,7 +22,7 @@ async def lifespan(app: FastAPI):
         await app.state.recovery.stop_background_tasks()
 
 
-def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
+def create_app(runs=None, approvals=None, recovery=None, webhook_sources=None) -> FastAPI:
     if runs is None:
         # Production mode - build services from settings
         from agui_harness.config import Settings
@@ -42,6 +42,14 @@ def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
     app.state.recovery = recovery
     app.state.settings = settings
 
+    # Set up webhook sources (empty by default)
+    app.state.webhook_sources = webhook_sources if webhook_sources is not None else {}
+
+    # Set up inbox store if store is available
+    if runs and hasattr(runs, 'store'):
+        from agui_harness.store.inbox import InboxStore
+        app.state.inbox = InboxStore(runs.store)
+
     @app.exception_handler(HarnessError)
     async def harness_error_handler(request: Request, exc: HarnessError):
         return JSONResponse(
@@ -60,11 +68,13 @@ def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
     from agui_harness.api.routes import router
     app.include_router(router)
 
-    # Include followups and schedules routers only if always_on is enabled
+    # Include followups, schedules, and webhooks routers only if always-on is enabled
     if settings.always_on_enabled:
         from agui_harness.api.followups import router as followups_router
         from agui_harness.api.schedules import router as schedules_router
+        from agui_harness.api.webhooks import router as webhooks_router
         app.include_router(followups_router)
         app.include_router(schedules_router)
+        app.include_router(webhooks_router)
 
     return app

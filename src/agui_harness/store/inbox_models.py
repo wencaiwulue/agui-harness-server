@@ -1,6 +1,5 @@
 from __future__ import annotations
 from sqlalchemy import Column, DateTime, String, func, UniqueConstraint
-from sqlalchemy.orm import declarative_base
 
 from agui_harness.store.models import Base, DialectAgnosticJSON
 
@@ -18,7 +17,7 @@ class InboxEventRow(Base):
     request_hash = Column(String, nullable=False)
     payload_json = Column(DialectAgnosticJSON, nullable=False)
     status = Column(String, nullable=False, index=True)
-    available_at = Column(DateTime, nullable=False, server_default=func.now())
+    available_at = Column(DateTime, nullable=True, server_default=func.now())
     created_at = Column(DateTime, nullable=False, server_default=func.now())
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
