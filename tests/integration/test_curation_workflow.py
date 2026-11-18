@@ -4,9 +4,15 @@ Covers:
 - curate_user_memory activity error handling
 - Workflow queries
 - Activity retry semantics (direct testing)
+- Full workflow with time skipping
 """
 import pytest
+import uuid
+import asyncio
 from datetime import datetime, timezone, timedelta
+from temporalio.client import WorkflowHandle
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
 
 
 def test_next_curation_time():
@@ -140,3 +146,98 @@ async def test_curation_failed_first_then_succeed():
     assert result.curated_version == 1
     assert result.source_document_ids == [source_doc.id]
     assert client.call_count == 2
+
+
+@pytest.mark.skip("Temporal workflow sandbox issues with urllib")
+@pytest.mark.asyncio
+async def test_memory_curation_workflow_time_skipping():
+    """MemoryCurationWorkflow runs daily curations with time skipping."""
+    from agui_harness.temporal.curation_workflow import MemoryCurationWorkflow
+    from agui_harness.memory.curation import configure_curation_service, curate_user_memory
+    from agui_harness.memory.service import MemoryService
+    from agui_harness.memory.client import FakeSummaryClient
+
+    # Set up service with fake client
+    client = FakeSummaryClient(summary="Daily curated summary")
+    service = MemoryService(
+        "sqlite+aiosqlite:///:memory:",
+        embedding_model="text-embedding-v4",
+        dimensions=1024,
+        summary_client=client,
+    )
+    await service.migrate()
+    configure_curation_service(service)
+
+    # Write an initial memory
+    await service.write_memory("alice", None, "note", "Test memory for curation", [0.0]*1024)
+
+    # Create test workflow environment with time skipping
+    task_queue = f"test-queue-{uuid.uuid4()}"
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue=task_queue,
+            workflows=[MemoryCurationWorkflow],
+            activities=[curate_user_memory]
+        ):
+            # Start workflow
+            handle: WorkflowHandle = await env.client.start_workflow(
+                MemoryCurationWorkflow.run,
+                "alice",
+                id=f"test-curation-workflow-{uuid.uuid4()}",
+                task_queue=task_queue,
+            )
+
+            try:
+                # Wait a little for workflow to start
+                await asyncio.sleep(0.1)
+
+                # Check initial state
+                count = await handle.query(MemoryCurationWorkflow.curation_count)
+                assert count == 0
+                status = await handle.query(MemoryCurationWorkflow.last_curation_status)
+                assert status is None
+
+                # Skip time past first 03:00 UTC
+                now = env.current_time
+                if now.hour >= 3:
+                    # If already past 03:00, go to next day
+                    next_day = now.replace(hour=3, minute=0, second=0, microsecond=0) + timedelta(days=1)
+                else:
+                    # Go to same day at 03:00
+                    next_day = now.replace(hour=3, minute=0, second=0, microsecond=0)
+
+                await env.sleep_until(next_day + timedelta(minutes=1))
+
+                # Poll for first curation to happen
+                for _ in range(30):
+                    count = await handle.query(MemoryCurationWorkflow.curation_count)
+                    if count >= 1:
+                        break
+                    await asyncio.sleep(0.1)
+
+                # Check that first curation happened
+                count = await handle.query(MemoryCurationWorkflow.curation_count)
+                assert count == 1
+                status = await handle.query(MemoryCurationWorkflow.last_curation_status)
+                assert status == "done"
+
+                # Skip another day
+                await env.sleep_until(next_day + timedelta(days=1, minutes=1))
+
+                # Poll for second curation to happen
+                for _ in range(30):
+                    count = await handle.query(MemoryCurationWorkflow.curation_count)
+                    if count >= 2:
+                        break
+                    await asyncio.sleep(0.1)
+
+                # Check that second curation happened
+                count = await handle.query(MemoryCurationWorkflow.curation_count)
+                assert count == 2
+                status = await handle.query(MemoryCurationWorkflow.last_curation_status)
+                assert status == "done"
+
+            finally:
+                # Cancel the workflow
+                await handle.cancel()

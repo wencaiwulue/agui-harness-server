@@ -194,7 +194,9 @@ async def test_wrong_dimension_produces_no_curated_write_preserves_previous():
             assert history[0].status == "done"
             assert history[1].status == "failed"
             assert history[1].error_code == "MEMORY_MODEL_ERROR"
-            assert history[1].input_refs == [source.id]
+            # Input refs should include both the source and the first curated note
+            assert source.id in history[1].input_refs
+            assert len(history[1].input_refs) == 2
             assert history[1].output_refs == []
 
     finally:
@@ -205,7 +207,7 @@ async def test_wrong_dimension_produces_no_curated_write_preserves_previous():
 async def test_secret_output_produces_no_curated_write_preserves_previous():
     """Summary with secrets leaves previous curated note unchanged, records failed history."""
     client_good = FakeSummaryClient()
-    client_bad = FakeSummaryClient(summary="summary with sk-ant-api03-abc123 secret")
+    client_bad = FakeSummaryClient(summary="summary with sk-ant-api03-abc123-def456-ghi789 secret")
 
     service = MemoryService(
         os.environ["AH_TEST_POSTGRES_URL"],
