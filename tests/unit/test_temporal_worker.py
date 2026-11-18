@@ -431,6 +431,7 @@ async def test_discovery_loop_continues_after_failure():
     # Track how many times _discover_user_ids is called
     discover_call_count = [0]
     discovery_failed = [False]
+    ensure_called = [False]
 
     async def mock_discover_user_ids(session):
         discover_call_count[0] += 1
@@ -449,36 +450,37 @@ async def test_discovery_loop_continues_after_failure():
 
     # Mock Temporal client to track ensure_daily_curation calls
     mock_client = MagicMock()
-    ensure_called = [False]
 
     async def mock_ensure(client, user_id, queue):
         ensure_called[0] = True
+
+    # Event that gets set when ensure_daily_curation is called
+    stop_event = asyncio.Event()
 
     # Patch our mock functions
     with patch("agui_harness.temporal.worker.AsyncSession", return_value=mock_session), \
          patch("agui_harness.temporal.worker._discover_user_ids", side_effect=mock_discover_user_ids), \
          patch("agui_harness.temporal.worker.ensure_daily_curation", side_effect=mock_ensure):
 
-        # Event that gets set when ensure_daily_curation is called
-        stop_event = asyncio.Event()
-
-        # Patch asyncio.wait_for to stop after ensure is called
-        original_wait_for = asyncio.wait_for
-
-        async def mock_wait_for(fut, timeout):
-            if ensure_called[0]:
-                stop_event.set()
-            raise asyncio.TimeoutError()
-
-        with patch("asyncio.wait_for", side_effect=mock_wait_for):
-            # Run discovery loop
-            await _discovery_loop(
+        # Run discovery loop in a separate task so we can stop it
+        loop_task = asyncio.create_task(
+            _discovery_loop(
                 mock_engine,
                 mock_client,
                 "test-queue",
                 interval_seconds=0.001,
                 stop_event=stop_event,
             )
+        )
+
+        # Wait until ensure is called or timeout
+        try:
+            await asyncio.wait_for(asyncio.to_thread(lambda: None), timeout=0.1)
+            while not ensure_called[0]:
+                await asyncio.sleep(0.001)
+        finally:
+            stop_event.set()
+            await loop_task
 
     # Verify: failed once, continued, succeeded later
     assert discovery_failed[0]  # First call failed
