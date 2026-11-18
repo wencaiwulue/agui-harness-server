@@ -112,9 +112,11 @@ class CronWorkflow:
     """
     Cron workflow that signals an AgentThreadWorkflow on a schedule.
 
-    Each occurrence is first committed to the inbox with deterministic source + source_event_id,
-    then dispatched via the Temporal dispatch path. Duplicate occurrence publication does not
-    dispatch again. If no inbox is configured, falls back to direct signal for legacy behavior.
+    Always-on only: Each occurrence is committed to the inbox with deterministic
+    source + source_event_id, then dispatched via the Temporal dispatch path.
+    Duplicate occurrence publication does not dispatch again.
+
+    No legacy direct-signal fallback: missing inbox/dispatcher is a configuration error.
     """
 
     @workflow.run
@@ -141,10 +143,6 @@ class CronWorkflow:
         engine = schedule_event.get("engine", "claude_code")
         workspace = schedule_event.get("workspace", "default")
         model = schedule_event.get("model")
-
-        # Get the target workflow handle (for legacy fallback)
-        target_workflow_id = thread_workflow_id(user_id, thread_id)
-        target_handle = workflow.get_external_workflow_handle(target_workflow_id)
 
         while True:
             # Calculate next occurrence using workflow time (deterministic)
@@ -203,8 +201,10 @@ class CronWorkflow:
             # Only process if it wasn't a duplicate
             if not publish_result.get("duplicate", False):
                 inbox_event = publish_result.get("inbox_event")
+                # Always-on mode: inbox must be configured, inbox_event must exist
+                # Missing inbox is a configuration error - no fallback
                 if inbox_event is not None:
-                    # Production path: dispatch via activity using the inbox path
+                    # Dispatch via activity using the inbox path
                     await workflow.execute_activity(
                         dispatch_cron_event,
                         inbox_event,
@@ -212,18 +212,10 @@ class CronWorkflow:
                     )
                     workflow.logger.info("Cron occurrence %s dispatched via inbox", event_id)
                 else:
-                    # Legacy fallback: direct signal when no inbox configured
-                    signal_event = {
-                        "event_id": publish_result["event_id"],
-                        "source_event_id": event_id,
-                        "event_type": "cron",
-                        "user_id": user_id,
-                        "thread_id": thread_id,
-                        "run_id": run_id,
-                        "source": "cron",
-                        "payload": payload_envelope,
-                    }
-                    await target_handle.signal("submit", signal_event)
-                    workflow.logger.info("Cron occurrence %s dispatched via legacy signal", event_id)
+                    # Configuration error - inbox not available in always-on mode
+                    workflow.logger.error(
+                        "Cron occurrence %s not dispatched: inbox not configured in always-on mode",
+                        event_id
+                    )
             else:
                 workflow.logger.info("Cron occurrence %s was duplicate, skipped", event_id)

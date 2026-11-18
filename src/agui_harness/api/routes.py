@@ -63,7 +63,21 @@ async def start_run(body: RunAgentInput, request: Request):
             }
         )
 
-    # Always-on mode
+    # Always-on mode - REQUIRE dependencies to be present, no silent fallback
+    # Verify inbox and temporal_client exist before proceeding
+    if not hasattr(request.app.state, "inbox") or request.app.state.inbox is None:
+        raise HarnessError(
+            "INTERNAL_ERROR",
+            "Server configuration error: inbox not available",
+            500
+        )
+    if not hasattr(request.app.state, "temporal_client") or request.app.state.temporal_client is None:
+        raise HarnessError(
+            "TEMPORAL_UNAVAILABLE",
+            "Temporal client not available",
+            503
+        )
+
     event_type = "resume" if body.resume else "prompt"
 
     # Check if this run already exists
@@ -281,7 +295,21 @@ async def cancel_run(thread_id: str, run_id: str, request: Request):
     # Check if always-on mode is enabled
     settings = getattr(request.app.state.settings, "always_on_enabled", False) if hasattr(request.app.state, "settings") else False
 
-    if settings and hasattr(request.app.state, "inbox") and hasattr(request.app.state, "temporal_client"):
+    if settings:
+        # Always-on mode - REQUIRE dependencies to be present, no silent fallback
+        if not hasattr(request.app.state, "inbox") or request.app.state.inbox is None:
+            raise HarnessError(
+                "INTERNAL_ERROR",
+                "Server configuration error: inbox not available",
+                500
+            )
+        if not hasattr(request.app.state, "temporal_client") or request.app.state.temporal_client is None:
+            raise HarnessError(
+                "TEMPORAL_UNAVAILABLE",
+                "Temporal client not available",
+                503
+            )
+
         # Always-on mode: use inbox event with deterministic source_event_id
         from agui_harness.temporal.client import dispatch_inbox_event
         from agui_harness.temporal.workflows import AgentThreadWorkflow
