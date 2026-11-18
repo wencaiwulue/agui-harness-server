@@ -2,6 +2,8 @@ from sqlalchemy import text
 from agui_harness.store.sqlite import SQLiteStore
 from agui_harness.store.models import Base
 from agui_harness.store.inbox_models import InboxEventRow
+# Import memory models to register with Base.metadata
+from agui_harness.store import memory_models  # noqa: F401
 
 
 class PostgresStore(SQLiteStore):
