@@ -529,7 +529,7 @@ async def test_task_12b2_http_api_acceptance():
 
 @pytest.mark.asyncio
 async def test_task_12b2_dispatch_failure_leaves_event_pending():
-    """Test that dispatch failure leaves event pending and returns SSE stream normally."""
+    """Dispatch failure leaves a committed pending event and returns 503."""
     # Create real store and services
     store = SQLiteStore("sqlite+aiosqlite:///:memory:")
     await store.migrate()
@@ -591,10 +591,11 @@ async def test_task_12b2_dispatch_failure_leaves_event_pending():
             json=payload,
             timeout=30.0
         )
-        # Should return 200 and SSE stream (not 503) - AG-UI handles pending state
-        assert response.status_code == 200
+        assert response.status_code == 503
+        assert response.json()["code"] == "TEMPORAL_UNAVAILABLE"
 
     # Verify inbox event was created and is still pending
+    from sqlalchemy.ext.asyncio import AsyncSession
     async with AsyncSession(store.engine) as session:
         from sqlalchemy import select
         from agui_harness.store.inbox_models import InboxEventRow

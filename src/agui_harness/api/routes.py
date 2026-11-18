@@ -153,12 +153,13 @@ async def start_run(body: RunAgentInput, request: Request):
                 request.app.state.settings.temporal_task_queue
             )
         except HarnessError:
-            # TEMPORAL_UNAVAILABLE - don't raise, just leave as pending
-            # AG-UI can still open SSE and wait for recovery
-            pass
+            raise
         except Exception:
-            # Other dispatch errors - leave as pending, don't raise to keep SSE working
-            pass
+            raise HarnessError(
+                "TEMPORAL_UNAVAILABLE",
+                "Event accepted but processing temporarily unavailable",
+                503,
+            ) from None
 
     # If we don't have a Run yet, stream via EventStreamer with thread_id/run_id
     if existing_run is None:
