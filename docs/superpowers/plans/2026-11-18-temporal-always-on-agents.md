@@ -21,6 +21,8 @@
 - Runner Pods retain gVisor, read-only rootfs, no ServiceAccount token, dropped capabilities, seccomp, resource limits, and default-deny networking.
 - Only configured models are allowed. Embedding dimensions other than 1024 are rejected before any write.
 - Do not introduce Substrate, SPIFFE, object storage, or a separate memory/vector service.
+- Execution decision (confirmed by the user): use raw `user_id:thread_id` Workflow IDs; both parts must be non-empty and contain no colon.
+- Execution decision (confirmed by the user): AgentThreadWorkflow is persistent across Runs, consumes a FIFO of submitted events serially, and exposes `last_status` and `processed_event_count` queries. Task 5/6 examples that await `handle.result()` or return after a normal status are superseded by this constraint.
 
 ---
 

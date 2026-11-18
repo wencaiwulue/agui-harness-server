@@ -88,7 +88,7 @@ PostgreSQL + pgvector（CloudNativePG 主库 + 同步副本）
 
 每个 `(user_id, thread_id)` 对应一个长期 Workflow：
 
-- Workflow ID 使用用户和 thread 的规范化哈希，确保同一执行链不会被重复创建。
+- Workflow ID 使用 `user_id:thread_id`；两部分均非空且不得包含冒号，确保同一执行链不会被重复创建。
 - prompt、resume、cancel、webhook 和 schedule 都作为 signal 输入。
 - 同一 thread 串行消费事件，不同 thread 可以并行。
 - Workflow 长期存活并等待下一次唤醒，不与某一次 Run 的生命周期相同。
