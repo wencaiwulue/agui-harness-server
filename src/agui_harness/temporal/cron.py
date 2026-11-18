@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta, timezone
-from croniter import croniter
 from temporalio import workflow
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from agui_harness.temporal.workflows import AgentThreadWorkflow
 from agui_harness.temporal.client import thread_workflow_id
+
+with workflow.unsafe.imports_passed_through():
+    from croniter import croniter
 
 
 def next_cron_time(expression: str, now: datetime, user_id: str, thread_id: str) -> tuple[datetime, str]:
@@ -56,7 +58,7 @@ def validate_schedule_id(schedule_id: str) -> tuple[str, str]:
     Validate and parse a schedule ID.
 
     Args:
-        schedule_id: Schedule ID in format "cron:{user}:{thread}:{uuid}"
+        schedule_id: Schedule ID in format "cron:{user}:{thread}:{part1}:{part2}"
 
     Returns:
         Tuple of (user_id, thread_id)
@@ -103,15 +105,13 @@ async def ensure_thread_workflow(client: Client, user_id: str, thread_id: str, t
         pass
 
 
-@workflow.defn(sandboxed=False)
+@workflow.defn
 class CronWorkflow:
     """
     Cron workflow that signals an AgentThreadWorkflow on a schedule.
 
     This workflow runs indefinitely until canceled. It calculates the next cron
     time, sleeps until then, then submits a signal to the target thread workflow.
-
-    Not sandboxed because croniter uses platform module internals.
     """
 
     @workflow.run

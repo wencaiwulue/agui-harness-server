@@ -67,7 +67,7 @@ async def test_cron_workflow_signals_thread():
                 }
             }
 
-            # 3. Start the cron workflow
+            # 3. Start the cron workflow - this proves it runs under default sandbox
             cron_handle = await env.client.start_workflow(
                 CronWorkflow.run,
                 schedule_event,
@@ -87,6 +87,79 @@ async def test_cron_workflow_signals_thread():
             assert len(processed_events) >= 1
             # Verify the request_hash is a cron event ID
             assert processed_events[0].startswith("cron:alice:t1:")
+
+            # Cleanup
+            await cron_handle.cancel()
+            await thread_handle.cancel()
+
+
+@pytest.mark.asyncio
+async def test_cron_workflow_runs_under_default_sandbox():
+    """Test that CronWorkflow works under the default sandbox enforcement."""
+    from types import SimpleNamespace
+    from agui_harness.temporal.services import configure_services
+
+    # Track processed events
+    processed_events: list[str] = []
+
+    class FakeRunService:
+        async def start_prompt(self, user_id, request, request_hash):
+            processed_events.append(request_hash)
+            return SimpleNamespace(status=RunStatus.SUCCEEDED)
+
+    configure_services(FakeRunService(), SimpleNamespace())
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        # IMPORTANT: This worker uses the DEFAULT sandbox (sandboxed=True for workflows)
+        # If CronWorkflow required sandbox bypass, this test would fail
+        async with Worker(
+            env.client,
+            task_queue="agui-test-sandboxed",
+            workflows=[AgentThreadWorkflow, CronWorkflow],
+            activities=[execute_turn]
+        ):
+            # Start thread workflow
+            thread_handle = await env.client.start_workflow(
+                AgentThreadWorkflow.run,
+                None,
+                id="alice:t-sandboxed",
+                task_queue="agui-test-sandboxed"
+            )
+
+            # Create cron schedule that will trigger at next minute
+            schedule_id = "cron:alice:t-sandboxed:test456:def789"
+            schedule_event = {
+                "schedule_id": schedule_id,
+                "cron": "* * * * *",
+                "user_id": "alice",
+                "thread_id": "t-sandboxed",
+                "payload": {
+                    "request": {"messages": [], "threadId": "t-sandboxed"},
+                }
+            }
+
+            # Start cron workflow - if sandbox restrictions block this, the test fails
+            cron_handle = await env.client.start_workflow(
+                CronWorkflow.run,
+                schedule_event,
+                id=cron_workflow_id(schedule_id),
+                task_queue="agui-test-sandboxed"
+            )
+
+            # Verify cron workflow is running (no sandbox errors)
+            desc = await cron_handle.describe()
+            from temporalio.client import WorkflowExecutionStatus
+            assert desc.status == WorkflowExecutionStatus.RUNNING
+
+            # Advance time to trigger cron
+            await env.sleep(timedelta(seconds=90))
+
+            # Verify event was processed
+            last_status, processed_count = await _wait_for_processed(
+                thread_handle, 1, RunStatus.SUCCEEDED.value
+            )
+
+            assert processed_count >= 1
 
             # Cleanup
             await cron_handle.cancel()
