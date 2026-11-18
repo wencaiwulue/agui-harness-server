@@ -97,12 +97,15 @@ async def create_schedule(body: dict, request: Request):
         # Don't leak internal errors
         raise HarnessError("TEMPORAL_UNAVAILABLE", "scheduling temporarily unavailable", 503)
 
-    # Build the schedule event
+    # Build the schedule event with thread config for normalization
     schedule_event = {
         "schedule_id": schedule_id,
         "cron": cron_expression,
         "user_id": user_id,
         "thread_id": thread_id,
+        "engine": thread.engine.value,
+        "workspace": thread.workspace_id,
+        "model": thread.model,
         "payload": {
             "request": prompt,
         },

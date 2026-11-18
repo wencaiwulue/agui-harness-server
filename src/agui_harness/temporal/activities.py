@@ -31,24 +31,36 @@ async def execute_turn(event: dict) -> str:
 
     # If no inbox configured, use the original simple behavior for backward compatibility
     if services.inbox is None:
+        # Extract payload envelope if present
+        payload = event.get("payload", {})
+        if isinstance(payload, dict) and "request" in payload and "request_hash" in payload:
+            # Envelope format: use request and request_hash directly
+            request = payload["request"]
+            request_hash = payload["request_hash"]
+        else:
+            # Legacy format: extract from payload directly
+            request = payload.get("request", {}) if isinstance(payload, dict) else payload
+            request_hash = payload.get("request_hash", "") if isinstance(payload, dict) else ""
+
         if event["event_type"] in ("prompt", "followup_due", "cron", "webhook"):
             run = await services.runs.start_prompt(
                 event["user_id"],
-                event["payload"].get("request", {}) if isinstance(event.get("payload"), dict) else event.get("payload", {}),
-                event["payload"].get("request_hash", "") if isinstance(event.get("payload"), dict) else "",
+                request,
+                request_hash,
             )
         elif event["event_type"] == "resume":
             run = await services.approvals.start_resume(
                 event["user_id"],
-                event["payload"].get("request", {}) if isinstance(event.get("payload"), dict) else event.get("payload", {}),
-                event["payload"].get("request_hash", "") if isinstance(event.get("payload"), dict) else "",
+                request,
+                request_hash,
             )
         elif event["event_type"] == "cancel":
             # Handle cancel event type
-            payload = event.get("payload", {}) if isinstance(event.get("payload"), dict) else {}
-            request = payload.get("request", {}) if isinstance(payload, dict) else payload
-            thread_id = request.get("thread_id", request.get("threadId"))
-            run_id = request.get("run_id", request.get("runId"))
+            request_obj = request
+            if isinstance(request_obj, str):
+                request_obj = {}
+            thread_id = request_obj.get("thread_id", request_obj.get("threadId"))
+            run_id = request_obj.get("run_id", request_obj.get("runId"))
             await services.approvals.cancel(event["user_id"], thread_id, run_id)
             return RunStatus.CANCELLED.value
         else:
@@ -70,12 +82,18 @@ async def execute_turn(event: dict) -> str:
     set_fencing_context(event_id, workflow_run_id)
 
     try:
-        # Extract request and request_hash from payload
-        payload = event.get("payload", {}) if isinstance(event.get("payload"), dict) else {}
-        if isinstance(payload, dict):
+        # Extract request and request_hash from payload (support envelope format)
+        payload = event.get("payload", {}) if isinstance(event.get("payload"), dict) else event.get("payload", {})
+        if isinstance(payload, dict) and "request" in payload and "request_hash" in payload:
+            # Envelope format: use request and request_hash directly
+            request = payload["request"]
+            request_hash = payload["request_hash"]
+        elif isinstance(payload, dict):
+            # Legacy format: extract from payload
             request = payload.get("request", {})
             request_hash = payload.get("request_hash", "")
         else:
+            # Direct payload format
             request = payload
             request_hash = ""
 
@@ -124,7 +142,10 @@ async def execute_turn(event: dict) -> str:
 
         # Handle cancel event type first
         if event["event_type"] == "cancel":
-            thread_id = request.get("thread_id", request.get("threadId")) if isinstance(request, dict) else None
+            if isinstance(request, dict):
+                thread_id = request.get("thread_id", request.get("threadId"))
+            else:
+                thread_id = None
             await services.approvals.cancel(user_id, thread_id, run_id)
             if event_id is not None:
                 await services.inbox.mark_cancelled(event_id, workflow_run_id)

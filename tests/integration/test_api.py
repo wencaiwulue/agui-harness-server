@@ -158,6 +158,9 @@ def test_sse_includes_heartbeat():
     mock_store = AsyncMock()
     mock_runs.store = mock_store
 
+    from agui_harness.config import Settings
+    mock_runs.settings = Settings(always_on_enabled=False)
+
     mock_store.get_thread = AsyncMock()
     mock_store.get_thread.return_value = AsyncMock(user_id="alice")
 

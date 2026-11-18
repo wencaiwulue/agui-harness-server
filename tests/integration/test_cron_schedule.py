@@ -62,6 +62,9 @@ async def test_cron_workflow_signals_thread():
                 "cron": "* * * * *",  # Every minute
                 "user_id": "alice",
                 "thread_id": "t1",
+                "engine": "claude_code",
+                "workspace": "ws1",
+                "model": None,
                 "payload": {
                     "request": {"messages": [], "runId": "original-id", "threadId": "t1"},
                 }
@@ -85,8 +88,8 @@ async def test_cron_workflow_signals_thread():
 
             assert processed_count >= 1
             assert len(processed_events) >= 1
-            # Verify the request_hash is a cron event ID
-            assert processed_events[0].startswith("cron:alice:t1:")
+            # Verify the request_hash is a valid SHA256 hash
+            assert len(processed_events[0]) == 64
 
             # Cleanup
             await cron_handle.cancel()
@@ -133,6 +136,9 @@ async def test_cron_workflow_runs_under_default_sandbox():
                 "cron": "* * * * *",
                 "user_id": "alice",
                 "thread_id": "t-sandboxed",
+                "engine": "claude_code",
+                "workspace": "ws1",
+                "model": None,
                 "payload": {
                     "request": {"messages": [], "threadId": "t-sandboxed"},
                 }
@@ -254,6 +260,10 @@ def test_api_create_schedule_validation():
     mock_thread = MagicMock()
     mock_thread.id = "t1"
     mock_thread.user_id = "alice"
+    mock_thread.engine = MagicMock()
+    mock_thread.engine.value = "claude_code"
+    mock_thread.workspace_id = "ws1"
+    mock_thread.model = None
     mock_store.get_thread = AsyncMock(return_value=mock_thread)
 
     # Create mock services

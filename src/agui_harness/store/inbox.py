@@ -1,12 +1,15 @@
 """Inbox store for durable event ingestion."""
 import uuid
+import hashlib
+import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Tuple
 from sqlalchemy import select, update, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 from agui_harness.store.inbox_models import InboxEventRow
 from agui_harness.store.fencing import get_fencing_context, FencedExecutionError
+from agui_harness.errors import HarnessError
 
 
 def _extract_row_values(row: InboxEventRow) -> dict[str, Any]:
@@ -26,6 +29,31 @@ def _extract_row_values(row: InboxEventRow) -> dict[str, Any]:
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "workflow_run_id": row.workflow_run_id,
     }
+
+
+def _compute_request_hash(raw_request: Any) -> str:
+    """Compute a hash of the raw request for idempotency."""
+    return hashlib.sha256(
+        json.dumps(raw_request, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _build_payload_envelope(
+    request: dict[str, Any],
+    request_hash: str,
+    run_at: str | None = None
+) -> dict[str, Any]:
+    """Build the standard payload envelope for storage and dispatch.
+
+    All events store this envelope in payload_json for consistent handling.
+    """
+    envelope = {
+        "request": request,
+        "request_hash": request_hash
+    }
+    if run_at is not None:
+        envelope["run_at"] = run_at
+    return envelope
 
 
 class InboxStore:
@@ -50,16 +78,20 @@ class InboxStore:
                 return None
             return _extract_row_values(row)
 
-    async def mark_dispatched(self, event_id: str, workflow_run_id: str) -> bool:
+    async def mark_dispatched(self, event_id: str, workflow_run_id: str | None) -> bool:
         """Mark an event as dispatched (picked up by a worker).
 
         This is idempotent - if the event is already marked with the same
         workflow_run_id, it succeeds. If it's marked with a different token,
         it fails.
 
+        If workflow_run_id is None, just updates status to "dispatched" without
+        assigning a workflow_run_id (no fencing). This is used for API dispatch
+        where the actual fencing happens later in mark_running.
+
         Args:
             event_id: The inbox event ID
-            workflow_run_id: The Temporal workflow run ID (fencing token)
+            workflow_run_id: The Temporal workflow run ID (fencing token), or None
 
         Returns:
             True if the update succeeded, False if the event wasn't found
@@ -73,6 +105,13 @@ class InboxStore:
                 row = await session.get(InboxEventRow, event_id)
                 if row is None:
                     return False
+
+                # If workflow_run_id is None, just mark status as dispatched if not already in a terminal state
+                if workflow_run_id is None:
+                    if row.status not in ("dispatched", "running", "done", "error", "cancelled"):
+                        row.status = "dispatched"
+                        # Do NOT set workflow_run_id - leaves it for mark_running to claim
+                    return True
 
                 # Check if already claimed by another workflow
                 if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
@@ -288,8 +327,9 @@ class InboxStore:
         thread_id: str,
         source_event_id: str,
         request_hash: str,
-        prompt: str
-    ) -> tuple[dict[str, Any], bool]:
+        prompt: str,
+        normalized_request: dict[str, Any] | None = None
+    ) -> Tuple[dict[str, Any], bool]:
         """
         Create a webhook event in the inbox.
 
@@ -298,6 +338,34 @@ class InboxStore:
         """
         event_id = uuid.uuid4().hex
         run_id = uuid.uuid4().hex
+
+        # Build the normalized request if not provided
+        if normalized_request is None:
+            # Try to normalize, but fall back to prompt directly if that fails
+            thread = await self.store.get_thread(thread_id)
+            if thread:
+                try:
+                    from agui_harness.temporal.requests import normalize_to_run_agent_input
+                    normalized_request = normalize_to_run_agent_input(
+                        prompt=prompt,
+                        thread_id=thread_id,
+                        run_id=run_id,
+                        engine=thread.engine.value,
+                        workspace=thread.workspace_id,
+                        model=thread.model
+                    )
+                except Exception:
+                    # If normalization fails, use prompt directly
+                    normalized_request = prompt
+            else:
+                # Fallback: just use prompt directly
+                normalized_request = prompt
+
+        # Build the payload envelope
+        payload_json = _build_payload_envelope(
+            request=normalized_request,
+            request_hash=request_hash
+        )
 
         row = InboxEventRow(
             event_id=event_id,
@@ -308,7 +376,7 @@ class InboxStore:
             source=source,
             source_event_id=source_event_id,
             request_hash=request_hash,
-            payload_json={"prompt": prompt},
+            payload_json=payload_json,
             status="pending",
         )
 
@@ -343,8 +411,10 @@ class InboxStore:
         run_at: str,
         prompt: str,
         request_hash: str,
-        source_event_id: str | None = None
-    ) -> tuple[dict[str, Any], bool]:
+        source_event_id: str | None = None,
+        normalized_request: dict[str, Any] | None = None,
+        run_id: str | None = None
+    ) -> Tuple[dict[str, Any], bool]:
         """
         Create a followup event in the inbox.
 
@@ -352,9 +422,11 @@ class InboxStore:
         On unique constraint violation, returns the existing event with duplicate=True.
 
         If source_event_id is not provided, event_id will be used.
+        If normalized_request is provided, uses that instead of building from prompt.
+        If run_id is provided, uses that instead of generating a new one.
         """
         event_id = uuid.uuid4().hex
-        run_id = uuid.uuid4().hex
+        actual_run_id = run_id if run_id is not None else uuid.uuid4().hex
         actual_source_event_id = source_event_id if source_event_id is not None else event_id
 
         # Parse run_at once for available_at
@@ -367,16 +439,43 @@ class InboxStore:
         except (ValueError, AttributeError):
             pass
 
+        # Build the normalized request if not provided
+        if normalized_request is None:
+            thread = await self.store.get_thread(thread_id)
+            if thread:
+                try:
+                    from agui_harness.temporal.requests import normalize_to_run_agent_input
+                    normalized_request = normalize_to_run_agent_input(
+                        prompt=prompt,
+                        thread_id=thread_id,
+                        run_id=actual_run_id,
+                        engine=thread.engine.value,
+                        workspace=thread.workspace_id,
+                        model=thread.model
+                    )
+                except Exception:
+                    # If normalization fails, use prompt directly
+                    normalized_request = prompt
+            else:
+                normalized_request = prompt
+
+        # Build the payload envelope with run_at
+        payload_json = _build_payload_envelope(
+            request=normalized_request,
+            request_hash=request_hash,
+            run_at=run_at
+        )
+
         row = InboxEventRow(
             event_id=event_id,
             event_type="followup",
             user_id=user_id,
             thread_id=thread_id,
-            run_id=run_id,
+            run_id=actual_run_id,
             source="followup",
             source_event_id=actual_source_event_id,
             request_hash=request_hash,
-            payload_json={"prompt": prompt, "run_at": run_at},
+            payload_json=payload_json,
             status="pending",
             available_at=available_at,
         )
@@ -401,6 +500,95 @@ class InboxStore:
                     )
                 )
                 if existing:
+                    return _extract_row_values(existing), True
+                # If no existing row found (unlikely), re-raise
+                raise
+
+    async def create_ag_ui_event(
+        self,
+        user_id: str,
+        thread_id: str,
+        run_id: str,
+        event_type: str,
+        raw_request: dict[str, Any]
+    ) -> Tuple[dict[str, Any], bool]:
+        """
+        Create an AG-UI prompt or resume event in the inbox.
+
+        Args:
+            user_id: The user ID from X-User-ID header
+            thread_id: The thread ID
+            run_id: The run ID (used as source_event_id)
+            event_type: "prompt" or "resume"
+            raw_request: The raw RunAgentInput dict
+
+        Returns:
+            (event_dict, is_duplicate) if idempotent with same request_hash
+            Raises HarnessError 409 if same run_id but different request_hash
+            Raises HarnessError 404 if thread not found
+            Raises HarnessError 403 if thread belongs to different user
+
+        Idempotency:
+            Same run_id + same request_hash: returns duplicate=True
+            Same run_id + different request_hash: raises RUN_ID_CONFLICT 409
+        """
+        # Validate thread exists and belongs to user
+        thread = await self.store.get_thread(thread_id)
+        if thread is None:
+            raise HarnessError("NOT_FOUND", "Thread not found", 404)
+        if thread.user_id != user_id:
+            raise HarnessError("FORBIDDEN", "Not your thread", 403)
+
+        # Compute request hash
+        request_hash = _compute_request_hash(raw_request)
+
+        # Build the payload envelope
+        payload_json = _build_payload_envelope(
+            request=raw_request,
+            request_hash=request_hash
+        )
+
+        # Build the inbox event
+        event_id = uuid.uuid4().hex
+
+        row = InboxEventRow(
+            event_id=event_id,
+            event_type=event_type,
+            user_id=user_id,
+            thread_id=thread_id,
+            run_id=run_id,
+            source="agui",
+            source_event_id=run_id,
+            request_hash=request_hash,
+            payload_json=payload_json,
+            status="pending",
+        )
+
+        async with AsyncSession(self.store.engine) as session:
+            try:
+                async with session.begin():
+                    session.add(row)
+                    await session.flush()
+                    await session.refresh(row)
+                    result = _extract_row_values(row)
+                return result, False
+            except IntegrityError:
+                await session.rollback()
+                # Find the existing row
+                existing = await session.scalar(
+                    select(InboxEventRow).where(
+                        InboxEventRow.source == "agui",
+                        InboxEventRow.source_event_id == run_id,
+                    )
+                )
+                if existing:
+                    # Check for hash conflict
+                    if existing.request_hash != request_hash:
+                        raise HarnessError(
+                            "RUN_ID_CONFLICT",
+                            f"Run ID {run_id} already exists with different request",
+                            409
+                        )
                     return _extract_row_values(existing), True
                 # If no existing row found (unlikely), re-raise
                 raise

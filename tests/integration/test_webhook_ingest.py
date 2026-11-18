@@ -363,12 +363,12 @@ async def test_webhook_accepts_once_and_rejects_duplicates_with_inbox(store):
     app.state.inbox = InboxStore(store)
     app.state.temporal_client = MagicMock()
 
-    # Patch start_or_signal to track calls
+    # Patch dispatch_inbox_event to track calls
     signal_calls = []
-    async def mock_start_or_signal(*args, **kwargs):
+    async def mock_dispatch_inbox_event(*args, **kwargs):
         signal_calls.append((args, kwargs))
 
-    with patch("agui_harness.api.webhooks.start_or_signal", side_effect=mock_start_or_signal):
+    with patch("agui_harness.api.webhooks.dispatch_inbox_event", side_effect=mock_dispatch_inbox_event):
         client = TestClient(app)
 
         # First request

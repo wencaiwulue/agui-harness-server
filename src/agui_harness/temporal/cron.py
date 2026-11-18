@@ -4,6 +4,7 @@ from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from agui_harness.temporal.workflows import AgentThreadWorkflow
 from agui_harness.temporal.client import thread_workflow_id
+from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
 
 with workflow.unsafe.imports_passed_through():
     from croniter import croniter
@@ -70,7 +71,7 @@ def validate_schedule_id(schedule_id: str) -> tuple[str, str]:
         raise ValueError("invalid schedule ID")
 
     parts = schedule_id.split(":")
-    if len(parts) != 5:  # cron:user:thread:uuid_hex_part1:uuid_hex_part2
+    if len(parts) != 5:  # cron:user:thread:uuid_hex_part1:uuid_hex_part2:
         raise ValueError("invalid schedule ID")
 
     user_id = parts[1]
@@ -126,12 +127,18 @@ class CronWorkflow:
                 - thread_id: Target thread ID
                 - payload: Request payload with "request" field
                 - schedule_id: Unique schedule ID
+                - engine: (optional) Thread engine value
+                - workspace: (optional) Thread workspace ID
+                - model: (optional) Thread model
         """
         cron_expression = schedule_event["cron"]
         user_id = schedule_event["user_id"]
         thread_id = schedule_event["thread_id"]
         base_payload = schedule_event["payload"]
         schedule_id = schedule_event["schedule_id"]
+        engine = schedule_event.get("engine", "claude_code")
+        workspace = schedule_event.get("workspace", "default")
+        model = schedule_event.get("model")
 
         # Get the target workflow handle
         target_workflow_id = thread_workflow_id(user_id, thread_id)
@@ -147,14 +154,28 @@ class CronWorkflow:
                 await workflow.sleep(sleep_seconds)
 
             # Generate deterministic run_id based on occurrence time
-            occurrence_time_str = next_time.isoformat().replace("+00:00", "Z").replace(":", "-").replace("T", "-")
+            occurrence_time_str = next_time.isoformat().replace('+00:00', 'Z').replace(':', '-').replace('T', '-')
             run_id = f"{schedule_id}:{occurrence_time_str}"
 
-            # Build fresh event for this occurrence
-            # If prompt is a dict with runId, replace it with occurrence run_id
-            prompt = base_payload["request"]
-            if isinstance(prompt, dict) and "runId" in prompt:
-                prompt = {**prompt, "runId": run_id}
+            # Build fresh event for this occurrence with normalized request
+            prompt = base_payload["request"] if isinstance(base_payload, dict) and "request" in base_payload else base_payload
+
+            # Use prompt string to create normalized RunAgentInput shape
+            normalized_request = normalize_to_run_agent_input(
+                prompt=prompt if isinstance(prompt, str) else "",
+                thread_id=thread_id,
+                run_id=run_id,
+                engine=engine,
+                workspace=workspace,
+                model=model
+            )
+            request_hash = generate_server_request_hash(normalized_request)
+
+            # Create the payload envelope - same format as AG-UI, followups, webhooks
+            payload_envelope = {
+                "request": normalized_request,
+                "request_hash": request_hash
+            }
 
             # Create the cron event to submit
             cron_event = {
@@ -165,10 +186,7 @@ class CronWorkflow:
                 "thread_id": thread_id,
                 "run_id": run_id,
                 "source": "cron",
-                "payload": {
-                    "request": prompt,
-                    "request_hash": event_id,
-                },
+                "payload": payload_envelope,
             }
 
             # Signal the target workflow

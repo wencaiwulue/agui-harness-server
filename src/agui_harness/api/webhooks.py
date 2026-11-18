@@ -1,11 +1,11 @@
 """Webhook ingestion endpoint with authentication and deduplication."""
-import hashlib
+import uuid
 from fastapi import APIRouter, Request
 from agui_harness.errors import HarnessError
 from agui_harness.store.webhook_sources import token_matches
-from agui_harness.temporal.client import start_or_signal
+from agui_harness.temporal.client import dispatch_inbox_event, start_or_signal
 from agui_harness.temporal.workflows import AgentThreadWorkflow
-
+from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
 
 router = APIRouter()
 
@@ -22,6 +22,7 @@ async def ingest_webhook(source: str, body: dict, request: Request):
 
     Returns 202 Accepted for both first delivery and duplicate.
     Returns {"accepted": true, "duplicate": bool, "event_id": str}.
+    Raises 503 TEMPORAL_UNAVAILABLE if event is persisted but can't be signalled.
     """
     # Get source configuration
     sources = getattr(request.app.state, "webhook_sources", {})
@@ -72,47 +73,47 @@ async def ingest_webhook(source: str, body: dict, request: Request):
     if thread is None or thread.user_id != config.user_id:
         raise HarnessError("NOT_FOUND", "thread not found", 404)
 
-    # Get inbox store
-    inbox = getattr(request.app.state, "inbox", None)
-    if inbox is None:
-        raise HarnessError("INTERNAL_ERROR", "inbox store not configured", 500)
+    # Normalize to RunAgentInput shape and compute hash (if not provided)
+    run_id = uuid.uuid4().hex
+    normalized_request = normalize_to_run_agent_input(
+        prompt=prompt,
+        thread_id=config.thread_id,
+        run_id=run_id,
+        engine=thread.engine.value,
+        workspace=thread.workspace_id,
+        model=thread.model
+    )
 
-    # Create event in inbox first
-    event_dict, duplicate = await inbox.create_webhook_event(
+    # If request_hash wasn't provided, compute it
+    if not request_hash:
+        request_hash = generate_server_request_hash(normalized_request)
+
+    # Create event in inbox first, with normalized request
+    event_dict, duplicate = await request.app.state.inbox.create_webhook_event(
         source=source,
         user_id=config.user_id,
         thread_id=config.thread_id,
         source_event_id=source_event_id,
         request_hash=request_hash,
-        prompt=prompt
+        prompt=prompt,
+        normalized_request=normalized_request
     )
 
-    # Only signal Temporal if not a duplicate
+    # Only dispatch if not duplicate
     if not duplicate:
-        # Build the event for Temporal
-        temporal_event = {
-            "event_id": event_dict["event_id"],
-            "event_type": "webhook",
-            "user_id": config.user_id,
-            "thread_id": config.thread_id,
-            "run_id": event_dict["run_id"],
-            "source": source,
-            "payload": {
-                "request": prompt,
-                "request_hash": request_hash
-            }
-        }
-
-        # Send to Temporal - if this fails, return an error but event is already in inbox
         try:
-            await start_or_signal(
+            await dispatch_inbox_event(
                 request.app.state.temporal_client,
                 AgentThreadWorkflow,
-                temporal_event,
-                request.app.state.settings.temporal_task_queue,
+                event_dict,
+                request.app.state.inbox,
+                request.app.state.settings.temporal_task_queue
             )
+        except HarnessError:
+            # TEMPORAL_UNAVAILABLE - re-raise it (event is safely persisted)
+            raise
         except Exception:
-            # Return safe error indicating Temporal is unavailable, but event is persisted
+            # Other errors - convert to TEMPORAL_UNAVAILABLE
             raise HarnessError(
                 "TEMPORAL_UNAVAILABLE",
                 "event accepted but processing temporarily unavailable",

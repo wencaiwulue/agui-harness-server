@@ -1,13 +1,12 @@
 """Follow-up timer endpoint with durable inbox persistence."""
-import hashlib
 import uuid
 from datetime import datetime, timezone
 from fastapi import APIRouter, Request
 from agui_harness.api.auth import current_user
-from agui_harness.temporal.client import start_or_signal
+from agui_harness.temporal.client import dispatch_inbox_event, start_or_signal
 from agui_harness.temporal.workflows import next_followup_time, AgentThreadWorkflow
+from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
 from agui_harness.errors import HarnessError
-
 
 router = APIRouter()
 
@@ -18,6 +17,7 @@ async def create_followup(thread_id: str, body: dict, request: Request):
     Create a follow-up timer.
 
     Persists the event in the inbox before signalling Temporal.
+    Returns 503 TEMPORAL_UNAVAILABLE if event is persisted but can't be signalled.
     """
     user_id = current_user(request)
     thread = await request.app.state.runs.store.get_thread(thread_id)
@@ -39,51 +39,52 @@ async def create_followup(thread_id: str, body: dict, request: Request):
     except ValueError as e:
         raise HarnessError("INVALID_SCHEDULE", str(e), 400)
 
-    # Compute request hash
-    request_hash = hashlib.sha256(prompt.encode()).hexdigest()
+    # Get source_event_id if provided for idempotency
+    source_event_id = body.get("source_event_id")
 
-    # Get inbox store
-    inbox = getattr(request.app.state, "inbox", None)
-    if inbox is None:
-        raise HarnessError("INTERNAL_ERROR", "inbox store not configured", 500)
+    # Normalize to RunAgentInput shape and compute hash
+    run_id = uuid.uuid4().hex
+    normalized_request = normalize_to_run_agent_input(
+        prompt=prompt,
+        thread_id=thread_id,
+        run_id=run_id,
+        engine=thread.engine.value,
+        workspace=thread.workspace_id,
+        model=thread.model
+    )
+    request_hash = generate_server_request_hash(normalized_request)
 
-    # Create event in inbox first (followups don't deduplicate by default)
-    event_dict, _ = await inbox.create_followup_event(
+    # Create event in inbox first, passing normalized request and run_id
+    event_dict, duplicate = await request.app.state.inbox.create_followup_event(
         user_id=user_id,
         thread_id=thread_id,
         run_at=run_at,
         prompt=prompt,
-        request_hash=request_hash
+        request_hash=request_hash,
+        source_event_id=source_event_id,
+        normalized_request=normalized_request,
+        run_id=run_id
     )
 
-    # Build the event for Temporal
-    temporal_event = {
-        "event_id": event_dict["event_id"],
-        "event_type": "followup",
-        "user_id": user_id,
-        "thread_id": thread_id,
-        "run_id": event_dict["run_id"],
-        "run_at": run_at,
-        "payload": {
-            "request": prompt,
-            "request_hash": request_hash
-        }
-    }
+    # Only dispatch if not duplicate
+    if not duplicate:
+        try:
+            await dispatch_inbox_event(
+                request.app.state.temporal_client,
+                AgentThreadWorkflow,
+                event_dict,
+                request.app.state.inbox,
+                request.app.state.settings.temporal_task_queue
+            )
+        except HarnessError:
+            # TEMPORAL_UNAVAILABLE - re-raise it (event is safely persisted)
+            raise
+        except Exception:
+            # Other errors - convert to TEMPORAL_UNAVAILABLE
+            raise HarnessError(
+                "TEMPORAL_UNAVAILABLE",
+                "event accepted but processing temporarily unavailable",
+                503
+            )
 
-    # Send to Temporal - if this fails, return an error but event is already in inbox
-    try:
-        await start_or_signal(
-            request.app.state.temporal_client,
-            AgentThreadWorkflow,
-            temporal_event,
-            request.app.state.settings.temporal_task_queue
-        )
-    except Exception:
-        # Return safe error indicating Temporal is unavailable, but event is persisted
-        raise HarnessError(
-            "TEMPORAL_UNAVAILABLE",
-            "event accepted but processing temporarily unavailable",
-            503
-        )
-
-    return {"accepted": True, "event_id": event_dict["event_id"]}
+    return {"accepted": True, "event_id": event_dict["event_id"], "duplicate": duplicate}

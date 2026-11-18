@@ -261,6 +261,10 @@ def test_api_create_followup():
     mock_thread = MagicMock()
     mock_thread.id = "t1"
     mock_thread.user_id = "alice"
+    mock_thread.engine = MagicMock()
+    mock_thread.engine.value = "claude_code"
+    mock_thread.workspace_id = "ws1"
+    mock_thread.model = None
     mock_store.get_thread = AsyncMock(return_value=mock_thread)
 
     # Create mock services
@@ -268,9 +272,6 @@ def test_api_create_followup():
     mock_runs.store = mock_store
     mock_runs.settings = Settings(always_on_enabled=True)
     mock_approvals = MagicMock()
-
-    # Create app with settings that enable always-on
-    settings = Settings(always_on_enabled=True)
 
     # Create app
     app = create_app(runs=mock_runs, approvals=mock_approvals)
@@ -287,18 +288,19 @@ def test_api_create_followup():
         "source": "followup",
         "source_event_id": "test-event-id",
         "request_hash": "testhash",
-        "payload_json": {"prompt": "follow up later", "run_at": "2026-01-01T12:00:00Z"},
+        "payload_json": {"request": "follow up later", "request_hash": "testhash", "run_at": "2026-01-01T12:00:00Z"},
         "status": "pending",
         "available_at": None,
         "created_at": "2026-01-01T12:00:00Z"
     }
     mock_inbox.create_followup_event = AsyncMock(return_value=(mock_event, False))
+    mock_inbox.mark_dispatched = AsyncMock()
     app.state.inbox = mock_inbox
 
     client = TestClient(app)
 
-    # Mock start_or_signal
-    with patch("agui_harness.api.followups.start_or_signal", new_callable=AsyncMock) as mock_start_or_signal:
+    # Mock dispatch_inbox_event
+    with patch("agui_harness.api.followups.dispatch_inbox_event", new_callable=AsyncMock) as mock_dispatch_inbox_event:
         future_time = datetime.now(timezone.utc) + timedelta(hours=1)
 
         # Valid request
@@ -316,7 +318,7 @@ def test_api_create_followup():
         assert "accepted" in data
         assert data["accepted"] is True
         assert "event_id" in data
-        mock_start_or_signal.assert_called_once()
+        mock_dispatch_inbox_event.assert_called_once()
 
 
 def test_api_followup_validation():
@@ -331,6 +333,10 @@ def test_api_followup_validation():
     mock_thread = MagicMock()
     mock_thread.id = "t1"
     mock_thread.user_id = "alice"
+    mock_thread.engine = MagicMock()
+    mock_thread.engine.value = "claude_code"
+    mock_thread.workspace_id = "ws1"
+    mock_thread.model = None
     mock_store.get_thread = AsyncMock(return_value=mock_thread)
 
     # Create mock services - make sure settings is present
@@ -339,7 +345,7 @@ def test_api_followup_validation():
     mock_runs.settings = Settings(always_on_enabled=True)
     mock_approvals = MagicMock()
 
-    # Create app with settings that enable always-on
+    # Create app
     app = create_app(runs=mock_runs, approvals=mock_approvals)
     app.state.temporal_client = MagicMock()
 
@@ -354,7 +360,7 @@ def test_api_followup_validation():
         "source": "followup",
         "source_event_id": "test-event-id",
         "request_hash": "testhash",
-        "payload_json": {"prompt": "test", "run_at": "2026-01-01T12:00:00Z"},
+        "payload_json": {"request": "test", "request_hash": "testhash", "run_at": "2026-01-01T12:00:00Z"},
         "status": "pending",
         "available_at": None,
         "created_at": "2026-01-01T12:00:00Z"
@@ -364,8 +370,8 @@ def test_api_followup_validation():
 
     client = TestClient(app)
 
-    # Patch start_or_signal
-    with patch("agui_harness.api.followups.start_or_signal", new_callable=AsyncMock):
+    # Patch dispatch_inbox_event
+    with patch("agui_harness.api.followups.dispatch_inbox_event", new_callable=AsyncMock):
         # Missing X-User-ID header
         response = client.post("/v1/threads/t1/followups", json={"run_at": "2026-01-01T00:00:00Z", "prompt": "test"})
         assert response.status_code == 401
@@ -438,6 +444,10 @@ def test_api_followups_disabled_by_default():
     mock_thread = MagicMock()
     mock_thread.id = "t1"
     mock_thread.user_id = "alice"
+    mock_thread.engine = MagicMock()
+    mock_thread.engine.value = "claude_code"
+    mock_thread.workspace_id = "ws1"
+    mock_thread.model = None
     mock_store.get_thread = AsyncMock(return_value=mock_thread)
 
     # Create mock services
@@ -446,7 +456,7 @@ def test_api_followups_disabled_by_default():
     mock_runs.settings = Settings(always_on_enabled=False)
     mock_approvals = MagicMock()
 
-    # Create app with settings that disable always-on
+    # Create app
     app = create_app(runs=mock_runs, approvals=mock_approvals)
     app.state.temporal_client = MagicMock()
 

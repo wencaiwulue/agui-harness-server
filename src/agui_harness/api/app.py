@@ -1,5 +1,6 @@
 import uuid
 from contextlib import asynccontextmanager
+from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from agui_harness.errors import HarnessError
@@ -17,14 +18,32 @@ async def lifespan(app: FastAPI):
             await app.state.recovery.reconcile()
         await app.state.recovery.start_background_tasks()
 
+    # Connect Temporal client if always-on enabled and not already injected
+    owned_temporal_client = None
+    if app.state.settings.always_on_enabled:
+        if not hasattr(app.state, 'temporal_client') or app.state.temporal_client is None:
+            from agui_harness.temporal.client import connect_client
+            owned_temporal_client = await connect_client(app.state.settings)
+            app.state.temporal_client = owned_temporal_client
+
     yield
 
     # Shutdown: Stop background tasks
     if app.state.recovery:
         await app.state.recovery.stop_background_tasks()
 
+    # Close Temporal client only if we own it (not injected)
+    if owned_temporal_client is not None:
+        await owned_temporal_client.close()
 
-def create_app(runs=None, approvals=None, recovery=None, webhook_sources=None) -> FastAPI:
+
+def create_app(
+    runs=None,
+    approvals=None,
+    recovery=None,
+    webhook_sources=None,
+    temporal_client: Any = None
+) -> FastAPI:
     if runs is None:
         # Production mode - build services from settings
         from agui_harness.config import Settings
@@ -51,6 +70,10 @@ def create_app(runs=None, approvals=None, recovery=None, webhook_sources=None) -
     if runs and hasattr(runs, 'store'):
         from agui_harness.store.inbox import InboxStore
         app.state.inbox = InboxStore(runs.store)
+
+    # Set up injected Temporal client if provided
+    if temporal_client is not None:
+        app.state.temporal_client = temporal_client
 
     @app.exception_handler(HarnessError)
     async def harness_error_handler(request: Request, exc: HarnessError):
