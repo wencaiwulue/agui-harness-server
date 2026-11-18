@@ -216,6 +216,22 @@ class RunService:
             await self.store.set_run_status(run.id, RunStatus.RUNNING)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.start_run(session, command):
+                # Check if run was already cancelled - if so, stop processing
+                current_run = await self.store.get_run(run.id)
+                if current_run and current_run.status == RunStatus.CANCELLED:
+                    # Already cancelled - emit one RUN_FINISHED with cancelled outcome and stop
+                    await self.store.append_event(
+                        run,
+                        "RUN_FINISHED",
+                        {
+                            "type": "RUN_FINISHED",
+                            "threadId": run.thread_id,
+                            "runId": run.id,
+                            "outcome": {"type": "cancelled"}
+                        }
+                    )
+                    return
+
                 if engine_event.kind in {"completed", "error"}:
                     saw_terminal = True
                     terminal_error = engine_event if engine_event.kind == "error" else None
@@ -254,6 +270,13 @@ class RunService:
                         await self.store.update_native_session_ref(session.id, native_ref)
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
+
+            # After stream ends, check if run was cancelled
+            current_run = await self.store.get_run(run.id)
+            if current_run and current_run.status == RunStatus.CANCELLED:
+                # Already cancelled - don't overwrite status
+                return
+
             if cleanup and not saw_terminal:
                 raise HarnessError("INCOMPLETE_EXECUTION", "Engine stream ended without a terminal event", 500)
             if terminal_error is not None:
@@ -266,12 +289,18 @@ class RunService:
                 status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
                 await self.store.set_run_status(run.id, status)
         except HarnessError as error:
-            await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
-            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
+            # Check if already cancelled before setting FAILED
+            current_run = await self.store.get_run(run.id)
+            if not current_run or current_run.status != RunStatus.CANCELLED:
+                await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
+                await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
         except Exception:
-            # Catch non-HarnessError exceptions
-            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
-            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
+            # Check if already cancelled before setting FAILED
+            current_run = await self.store.get_run(run.id)
+            if not current_run or current_run.status != RunStatus.CANCELLED:
+                # Catch non-HarnessError exceptions
+                await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
+                await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:
             if cleanup:
                 await self.execution.close(session)

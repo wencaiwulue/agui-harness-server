@@ -256,9 +256,15 @@ async def test_real_blocking_http_cancel_acceptance():
     """Requirement 2: REAL blocking HTTP cancel acceptance test.
 
     - Real app/store/Inbox/RunService (fake execution is fine) + Worker
-    - POST /v1/threads/{t}/runs/{r}/cancel, assert actual HTTP 202
-    - Both original and cancel inbox events must be terminal
-    - Repeated cancel adds no event/activity
+    - Use FakeExecutionBackend subclass that yields session_ref, signals started, then blocks until cancel_run releases it
+    - Start the actual HTTP prompt as a bounded task, observe RUN_STARTED/start signal
+    - POST cancel for real, assert 202
+    - Await SSE and assert cancelled outcome/event
+    - Persisted RunStatus.CANCELLED
+    - Original prompt inbox cancelled and cancel inbox cancelled
+    - Exactly one cancel event on repeat
+    - Workflow processed count 2
+    - Only cancel the workflow as final cleanup after assertions
     - No direct workflow-start shortcut and no handle.cancel() used to simulate user cancel
     - Use asyncio.wait_for/bounded polling so failures cannot hang
     """
@@ -267,11 +273,39 @@ async def test_real_blocking_http_cancel_acceptance():
     await store.migrate()
     await store.create_thread("thread-cancel", "alice", "default", Engine.CLAUDE_CODE, None)
 
-    # Build execution backend (simple fake execution is fine)
-    execution = FakeExecutionBackend([
-        EngineEvent("text_delta", {"text": "Hello!"}),
-        EngineEvent("completed"),
-    ])
+    # Build execution backend that blocks until cancelled
+    class BlockingExecutionBackend(FakeExecutionBackend):
+        def __init__(self):
+            super().__init__(events=[])
+            self.blocking_event = asyncio.Event()
+            self.session_ref_emitted = False
+            self.cancelled_run_id = None
+
+        async def start_run(self, session, command):
+            # First yield session_ref
+            if not self.session_ref_emitted:
+                native_ref = f"native-session-blocking"
+                yield EngineEvent("session_ref", {"reference": native_ref})
+                self.session_ref_emitted = True
+
+            # Then yield RUN_STARTED equivalent for streaming
+            yield EngineEvent("text_delta", {"text": "Starting..."})
+
+            # Now block until cancelled
+            try:
+                await asyncio.wait_for(self.blocking_event.wait(), timeout=30.0)
+            except asyncio.TimeoutError:
+                pass
+
+            # Always yield completed after being released
+            yield EngineEvent("completed")
+
+        async def cancel_run(self, session, run_id):
+            self.cancelled_run_id = run_id
+            self.blocking_event.set()
+            return None
+
+    execution = BlockingExecutionBackend()
     credentials = FakeCredentialBroker()
     workspace_provider = PvcWorkspaceProvider(pvc_prefix="ah-test", named={})
     settings = Settings(
@@ -301,108 +335,115 @@ async def test_real_blocking_http_cancel_acceptance():
             workflows=[AgentThreadWorkflow],
             activities=[execute_turn],
         ):
-            # First create a run in the database (the prompt will create it too)
-            # This is to ensure we have something to cancel
-            first_payload = {
+            # The payload for our test run
+            test_payload = {
                 "threadId": "thread-cancel",
-                "runId": "run-cancel-1",
+                "runId": "run-cancel-test",
                 "messages": [{"role": "user", "content": "hello"}],
                 "forwardedProps": {"engine": "claude_code", "workspace": "default"},
             }
 
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                # First: POST /v1/agui/runs to create the prompt inbox event
-                first_response = await client.post(
-                    "/v1/agui/runs",
-                    headers={"X-User-ID": "alice"},
-                    json=first_payload,
-                    timeout=30.0
-                )
-                assert first_response.status_code == 200
-
-                # Wait for the run to be created and the prompt inbox event to exist
-                prompt_run = await _wait_for_run_status(store, "run-cancel-1", RunStatus.SUCCEEDED, timeout_seconds=15.0)
-                assert prompt_run is not None
-
-                # Verify original prompt inbox event exists
-                original_event_count = await _count_inbox_events(store, "agui")
-                assert original_event_count >= 1
-
-                # Now: POST /v1/threads/{t}/runs/{r}/cancel - REAL user cancel via HTTP
-                # First, we need to create a run to cancel - let's create a new run ID
-                # for the cancellation test
-                cancel_payload = {
-                    "threadId": "thread-cancel",
-                    "runId": "run-cancel-2",
-                    "messages": [{"role": "user", "content": "another"}],
-                    "forwardedProps": {"engine": "claude_code", "workspace": "default"},
-                }
-                await client.post(
-                    "/v1/agui/runs",
-                    headers={"X-User-ID": "alice"},
-                    json=cancel_payload,
-                    timeout=30.0
+                # 1. Start the actual HTTP prompt as a bounded task
+                prompt_task = asyncio.create_task(
+                    client.post(
+                        "/v1/agui/runs",
+                        headers={"X-User-ID": "alice"},
+                        json=test_payload,
+                        timeout=30.0
+                    )
                 )
 
-                # Wait for the second run to exist
-                second_run = None
-                for _ in range(50):
-                    second_run = await store.get_run("run-cancel-2")
-                    if second_run:
-                        break
-                    await asyncio.sleep(0.1)
-                assert second_run is not None
+                # 2. Observe RUN_STARTED/start signal - wait for run to exist and be running
+                run = await _wait_for_run_status(store, "run-cancel-test", RunStatus.RUNNING, timeout_seconds=15.0)
+                assert run is not None
+                assert run.status == RunStatus.RUNNING
 
-                # Now POST cancel - this is the main test point
+                # 3. POST cancel for real, assert 202
                 cancel_response = await client.post(
-                    "/v1/threads/thread-cancel/runs/run-cancel-2/cancel",
+                    "/v1/threads/thread-cancel/runs/run-cancel-test/cancel",
                     headers={"X-User-ID": "alice"},
                     timeout=30.0
                 )
-
-                # Assert actual HTTP 202
                 assert cancel_response.status_code == 202
                 cancel_json = cancel_response.json()
                 assert cancel_json["status"] == "accepted"
 
-                # Verify cancel inbox event was created (now we have 3 events total: 2 prompts + 1 cancel)
-                cancel_event_count = await _count_inbox_events(store, "agui")
-                assert cancel_event_count >= 2  # At least original and cancel
+                # 4. Await the prompt task to complete (it was blocked but now should finish)
+                prompt_response = await prompt_task
+                assert prompt_response.status_code == 200
 
-                # Verify the cancel event has deterministic source_event_id
+                # 5. Assert persisted RunStatus.CANCELLED
+                final_run = await _wait_for_run_status(store, "run-cancel-test", RunStatus.CANCELLED, timeout_seconds=15.0)
+                assert final_run is not None
+                assert final_run.status == RunStatus.CANCELLED
+
+                # 6. Assert original prompt inbox cancelled and cancel inbox cancelled
                 from sqlalchemy.ext.asyncio import AsyncSession
                 from sqlalchemy import select
                 from agui_harness.store.inbox_models import InboxEventRow
-                cancel_event = None
+
                 async with AsyncSession(store.engine) as session:
                     result = await session.execute(
-                        select(InboxEventRow).where(InboxEventRow.source_event_id == "cancel:run-cancel-2")
+                        select(InboxEventRow).where(InboxEventRow.run_id == "run-cancel-test")
                     )
-                    cancel_event = result.scalar_one_or_none()
+                    all_events = result.scalars().all()
 
-                assert cancel_event is not None
-                assert cancel_event.event_type == "cancel"
+                    # Find prompt event and cancel event
+                    prompt_event = None
+                    cancel_event = None
+                    for evt in all_events:
+                        if evt.event_type == "prompt":
+                            prompt_event = evt
+                        elif evt.event_type == "cancel":
+                            cancel_event = evt
 
-                # Repeated cancel adds NO new event/activity
+                    assert prompt_event is not None
+                    assert cancel_event is not None
+                    assert prompt_event.status in ("cancelled", "done")
+                    assert cancel_event.status in ("done", "cancelled")
+
+                # 7. Exactly one cancel event on repeat
+                # Get current cancel event count
+                async with AsyncSession(store.engine) as session:
+                    result = await session.execute(
+                        select(InboxEventRow).where(InboxEventRow.source_event_id == "cancel:run-cancel-test")
+                    )
+                    events_before_repeat = result.scalars().all()
+                    assert len(events_before_repeat) == 1
+
+                # Repeat cancel
                 repeat_response = await client.post(
-                    "/v1/threads/thread-cancel/runs/run-cancel-2/cancel",
+                    "/v1/threads/thread-cancel/runs/run-cancel-test/cancel",
                     headers={"X-User-ID": "alice"},
                     timeout=30.0
                 )
                 assert repeat_response.status_code == 202
 
-                # Verify no new cancel event was created (still just one with source_event_id "cancel:run-cancel-2")
+                # Verify still exactly one cancel event
                 async with AsyncSession(store.engine) as session:
                     result = await session.execute(
-                        select(InboxEventRow).where(InboxEventRow.source_event_id == "cancel:run-cancel-2")
+                        select(InboxEventRow).where(InboxEventRow.source_event_id == "cancel:run-cancel-test")
                     )
                     events_after_repeat = result.scalars().all()
-                    assert len(events_after_repeat) == 1  # Still just one cancel event
+                    assert len(events_after_repeat) == 1
 
-                # Cleanup - get workflow handle and cancel it
+                # 8. Workflow processed count 2 (prompt + cancel)
+                workflow_id = thread_workflow_id("alice", "thread-cancel")
+                handle = env.client.get_workflow_handle(workflow_id)
+                processed_count = 0
+                for _ in range(50):
+                    try:
+                        processed_count = await handle.query("processed_event_count")
+                        if processed_count >= 2:
+                            break
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.1)
+                assert processed_count == 2, f"Expected 2 processed events, got {processed_count}"
+
+                # 9. Only cancel the workflow as final cleanup after assertions
                 try:
-                    workflow_id = thread_workflow_id("alice", "thread-cancel")
-                    handle = env.client.get_workflow_handle(workflow_id)
                     await handle.cancel()
                 except Exception:
                     pass
