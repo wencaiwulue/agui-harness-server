@@ -4,9 +4,10 @@ Workflow runs continuously, sleeping until next 03:00 UTC, then executing
 curation with exponential backoff retry policy. Exposes queries to track
 curation count and last status.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError, CancelledError
 
 from agui_harness.memory.curation import next_curation_time, curate_user_memory
 
@@ -53,10 +54,13 @@ class MemoryCurationWorkflow:
                     ),
                 )
                 self._last_curation_status = result.status
-            except Exception as e:
+            except ActivityError:
                 self._last_curation_status = "failed"
-                # Don't re-raise - continue to next day
+                # Don't re-raise - continue to next day after retries exhausted
                 pass
+            except CancelledError:
+                # Re-raise cancellation to let workflow terminate
+                raise
 
             # Increment count regardless of success/failure
             self._curation_count += 1

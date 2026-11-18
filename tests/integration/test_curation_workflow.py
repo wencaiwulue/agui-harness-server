@@ -148,7 +148,16 @@ async def test_curation_failed_first_then_succeed():
     assert client.call_count == 2
 
 
-@pytest.mark.skip("Temporal workflow sandbox issues with urllib")
+async def _wait_for_curation_count(handle, expected_count):
+    """Helper to poll for workflow curation count."""
+    for _ in range(60):
+        count = await handle.query("curation_count")
+        if count == expected_count:
+            break
+        await asyncio.sleep(0.1)
+    return await handle.query("curation_count"), await handle.query("last_curation_status")
+
+
 @pytest.mark.asyncio
 async def test_memory_curation_workflow_time_skipping():
     """MemoryCurationWorkflow runs daily curations with time skipping."""
@@ -198,44 +207,14 @@ async def test_memory_curation_workflow_time_skipping():
                 status = await handle.query(MemoryCurationWorkflow.last_curation_status)
                 assert status is None
 
-                # Skip time past first 03:00 UTC
-                now = env.current_time
-                if now.hour >= 3:
-                    # If already past 03:00, go to next day
-                    next_day = now.replace(hour=3, minute=0, second=0, microsecond=0) + timedelta(days=1)
-                else:
-                    # Go to same day at 03:00
-                    next_day = now.replace(hour=3, minute=0, second=0, microsecond=0)
+                # Skip time by 2 days (let workflow run twice)
+                await env.sleep(timedelta(days=2))
 
-                await env.sleep_until(next_day + timedelta(minutes=1))
+                # Wait for curations to happen
+                count, status = await _wait_for_curation_count(handle, 2)
 
-                # Poll for first curation to happen
-                for _ in range(30):
-                    count = await handle.query(MemoryCurationWorkflow.curation_count)
-                    if count >= 1:
-                        break
-                    await asyncio.sleep(0.1)
-
-                # Check that first curation happened
-                count = await handle.query(MemoryCurationWorkflow.curation_count)
-                assert count == 1
-                status = await handle.query(MemoryCurationWorkflow.last_curation_status)
-                assert status == "done"
-
-                # Skip another day
-                await env.sleep_until(next_day + timedelta(days=1, minutes=1))
-
-                # Poll for second curation to happen
-                for _ in range(30):
-                    count = await handle.query(MemoryCurationWorkflow.curation_count)
-                    if count >= 2:
-                        break
-                    await asyncio.sleep(0.1)
-
-                # Check that second curation happened
-                count = await handle.query(MemoryCurationWorkflow.curation_count)
+                # Check that curations happened
                 assert count == 2
-                status = await handle.query(MemoryCurationWorkflow.last_curation_status)
                 assert status == "done"
 
             finally:
