@@ -1,0 +1,168 @@
+# ============================================================
+# CloudNativePG Cluster - agui-postgres
+# ============================================================
+#
+# Requirements met:
+# - instances: 2
+# - synchronous replication: method=any, number=1, dataDurability=required
+# - primaryUpdateStrategy: unsupervised
+# - 10Gi storage
+# - existing initdb owner/secret pattern
+#
+# Synchronous commit provides RPO=0 while a synchronous standby
+# is healthy and pauses writes when durability cannot be met.
+#
+# TLS and infrastructure encryption assumptions:
+# - CNPG enables TLS by default for client-server communication
+# - PostgreSQL uses certificate auth between primary and replicas
+# - Data at rest encryption depends on underlying storage class
+# - Secrets are Kubernetes Secrets with proper RBAC protections
+#
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: agui-postgres
+spec:
+  instances: 2
+
+  # Synchronous replication configuration
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+    pg_hba:
+      # Allow local connections
+      - host all all 127.0.0.1/32 trust
+      - host all all ::1/128 trust
+      # Allow connections from same namespace with password auth
+      - host all all 10.0.0.0/8 scram-sha-256
+      - host all all 172.16.0.0/12 scram-sha-256
+      - host all all 192.168.0.0/16 scram-sha-256
+
+  # Unsupervised primary updates for HA
+  primaryUpdateStrategy: unsupervised
+
+  # Storage configuration
+  storage:
+    size: 10Gi
+
+  # Bootstrap using existing secret pattern
+  bootstrap:
+    initdb:
+      database: agui_harness
+      owner: agui
+      secret:
+        name: agui-postgres-credentials
+      # Enable extensions we'll need
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector;
+
+  # Configure additional databases (temporal, temporal_visibility)
+  # using a job that runs after cluster is ready
+  enableSuperuserAccess: true
+  superuserSecret:
+    name: agui-postgres-credentials
+
+  # Resource configuration
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+  # Pod anti-affinity for HA
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              cnpg.io/cluster: agui-postgres
+          topologyKey: kubernetes.io/hostname
+
+  # Monitoring
+  monitoring:
+    enablePodMonitor: false
+---
+# ============================================================
+# Bootstrap Job - Create additional databases
+# ============================================================
+# This job runs after the CNPG cluster is ready and creates
+# the Temporal default and visibility databases.
+#
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agui-postgres-bootstrap
+spec:
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: bootstrap
+        image: docker.io/library/postgres:16-alpine
+        env:
+        - name: PGHOST
+          value: agui-postgres-rw
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              name: agui-postgres-credentials
+              key: username
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: agui-postgres-credentials
+              key: password
+        command:
+        - /bin/sh
+        - -c
+        - |
+          # Wait for PostgreSQL to be ready
+          until psql -d postgres -c 'SELECT 1;'; do
+            echo "Waiting for PostgreSQL..."
+            sleep 5
+          done
+
+          # Create Temporal database user if not exists
+          echo "Creating Temporal user..."
+          psql -d postgres <<-SQL
+            DO \$\$
+            BEGIN
+              IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'temporal') THEN
+                CREATE USER temporal WITH PASSWORD '$(cat /run/secrets/postgres/password)';
+              END IF;
+            END
+            \$\$;
+          SQL
+
+          # Create Temporal default database if not exists
+          echo "Creating Temporal default database..."
+          psql -d postgres <<-SQL
+            SELECT 'CREATE DATABASE temporal'
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal')\\gexec
+            GRANT ALL PRIVILEGES ON DATABASE temporal TO temporal;
+          SQL
+
+          # Create Temporal visibility database if not exists
+          echo "Creating Temporal visibility database..."
+          psql -d postgres <<-SQL
+            SELECT 'CREATE DATABASE temporal_visibility'
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal_visibility')\\gexec
+            GRANT ALL PRIVILEGES ON DATABASE temporal_visibility TO temporal;
+          SQL
+
+          echo "Bootstrap complete!"
+        volumeMounts:
+        - name: postgres-secret
+          mountPath: /run/secrets/postgres
+          readOnly: true
+      volumes:
+      - name: postgres-secret
+        secret:
+          secretName: agui-postgres-credentials

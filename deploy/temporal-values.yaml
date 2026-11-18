@@ -1,0 +1,179 @@
+# Temporal Helm Chart Values
+# Chart version: 0.41.0 (compatible with Temporal server 1.29.1)
+#
+# Requirements met:
+# - No auto-setup image
+# - 2+ replicas for frontend, history, matching, worker
+# - Pod anti-affinity
+# - PostgreSQL default + visibility stores
+# - Existing secret references
+# - TLS configuration
+# - Web UI not required (disabled)
+
+server:
+  image:
+    repository: temporalio/server
+    tag: 1.29.1
+    pullPolicy: IfNotPresent
+
+  # Configure Temporal components with 2+ replicas and anti-affinity
+  frontend:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: frontend
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+
+  history:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: history
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+
+  matching:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: matching
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+
+  worker:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: worker
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+# Disable Web UI (not required per spec)
+web:
+  enabled: false
+
+# Disable admin tools (not required)
+admintools:
+  enabled: false
+
+# Configure schema setup jobs (uses existing secrets)
+schema:
+  setup:
+    enabled: true
+    backoffLimit: 100
+  update:
+    enabled: true
+    backoffLimit: 100
+
+# Configure PostgreSQL persistence (uses CNPG cluster)
+persistence:
+  default:
+    type: postgresql
+    postgresql:
+      host: agui-postgres-rw
+      port: 5432
+      database: temporal
+      user: temporal
+      existingSecret: agui-postgres-credentials
+      secretKeyRef:
+        passwordKey: password
+      # TLS required for production
+      tls:
+        enabled: true
+        # Uses CNPG CA cert - mount from secret in actual deployment
+        # caPath: /etc/temporal/certs/ca.crt
+        # certPath: /etc/temporal/certs/tls.crt
+        # keyPath: /etc/temporal/certs/tls.key
+
+  visibility:
+    type: postgresql
+    postgresql:
+      host: agui-postgres-rw
+      port: 5432
+      database: temporal_visibility
+      user: temporal
+      existingSecret: agui-postgres-credentials
+      secretKeyRef:
+        passwordKey: password
+      # TLS required for production
+      tls:
+        enabled: true
+
+# Disable Elasticsearch (uses PostgreSQL visibility instead)
+elasticsearch:
+  enabled: false
+
+# Disable Cassandra (uses PostgreSQL instead)
+cassandra:
+  enabled: false
+
+# Disable MySQL (uses PostgreSQL instead)
+mysql:
+  enabled: false
+
+# Use existing PostgreSQL from CNPG
+postgresql:
+  enabled: false
+
+# Prometheus metrics configuration
+prometheus:
+  enabled: true
+  scrapeConfig:
+    enabled: true
+
+# Temporal dynamic configuration
+dynamicConfig:
+  values:
+    history.persistenceMaxQPS: 3000
+    frontend.persistenceMaxQPS: 3000
+    frontend.historyMaxQPS: 3000
+    frontend.throttledLogRPS: 20
