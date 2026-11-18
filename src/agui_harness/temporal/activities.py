@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from temporalio import activity
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError, CancelledError
@@ -9,6 +11,8 @@ from agui_harness.domain import RunStatus
 from agui_harness.store.fencing import set_fencing_context, clear_fencing_context, FencedExecutionError
 from agui_harness.errors import HarnessError
 
+logger = logging.getLogger(__name__)
+
 
 @activity.defn
 async def execute_turn(event: dict) -> str:
@@ -18,6 +22,8 @@ async def execute_turn(event: dict) -> str:
     - Waits for the run to reach terminal status before returning
     - Handles inbox lifecycle with fencing
     - Checks for orphan runs
+    - Periodic heartbeat while streaming
+    - Immediate cancels the run and marks inbox cancelled on CancelledError
 
     When inbox is not configured (legacy mode):
     - Just starts the run and returns immediately
@@ -30,6 +36,7 @@ async def execute_turn(event: dict) -> str:
 
     Raises:
         ApplicationError: With non-retryable type for domain errors
+        CancelledError: If the activity was cancelled (always re-raised after cleanup)
     """
     services = get_services()
 
@@ -81,6 +88,12 @@ async def execute_turn(event: dict) -> str:
     event_id = event.get("event_id")
     workflow_run_id = info.workflow_run_id
     user_id = event.get("user_id")
+    final_status = None
+    run = None
+    run_id = None
+    request = None
+    request_hash = None
+    already_cancelled = False
 
     # Set fencing context for this activity
     set_fencing_context(event_id, workflow_run_id)
@@ -227,36 +240,69 @@ async def execute_turn(event: dict) -> str:
         ):
             final_status = run.status.value
         else:
-            # Stream until we see a terminal event
-            try:
-                async for _ in services.runs.stream(run, user_id):
-                    # Check for cancellation while streaming
-                    activity.heartbeat()
-            except CancelledError:
-                # Handle cancellation
-                if event_id is not None:
+            # Stream until we see a terminal event, with periodic heartbeats
+            stream_complete = asyncio.Event()
+
+            async def heartbeat_loop():
+                while not stream_complete.is_set():
                     try:
-                        await services.inbox.mark_cancelled(event_id, workflow_run_id)
-                    except FencedExecutionError:
-                        pass
-                # Cancel the run if possible
+                        await asyncio.wait_for(stream_complete.wait(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        activity.heartbeat()
+
+            heartbeat_task = asyncio.create_task(heartbeat_loop())
+
+            try:
                 try:
-                    await services.approvals.cancel(user_id, run.thread_id, run.id)
+                    async for _ in services.runs.stream(run, user_id):
+                        activity.heartbeat()
+                except CancelledError:
+                    # Handle cancellation - immediately mark inbox as cancelled and cancel the run
+                    already_cancelled = True
+                    logger.info(f"Activity cancelled for event {event_id}, marking inbox as cancelled with workflow_run_id {workflow_run_id}")
+                    if event_id is not None:
+                        try:
+                            await services.inbox.mark_cancelled(event_id, workflow_run_id)
+                            logger.info(f"Successfully marked inbox event {event_id} as cancelled")
+                        except FencedExecutionError:
+                            logger.warning(f"FencedExecutionError when marking inbox event {event_id} as cancelled - already claimed by another workflow")
+                            pass
+                        except Exception as e:
+                            logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled: {e}")
+                            raise
+                    # Cancel the run if possible
+                    try:
+                        await services.approvals.cancel(user_id, run.thread_id, run.id)
+                        logger.info(f"Successfully called approvals.cancel for run {run.id}")
+                    except Exception as e:
+                        logger.warning(f"Error when calling approvals.cancel: {e}")
+                        pass
+                    raise
+            finally:
+                stream_complete.set()
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
                 except Exception:
                     pass
-                raise
 
-            # Reload the run for final status
+            # Reload the run for final status - always check DB first
             final_run = await services.runs.store.get_run(run.id)
             final_status = final_run.status.value if final_run else RunStatus.FAILED.value
+            logger.info(f"Stream completed, final_run.id={run.id}, final_run.status={final_status}, already_cancelled={already_cancelled}")
+            if final_run and final_run.status == RunStatus.CANCELLED:
+                already_cancelled = True
 
         # Update inbox to terminal state
         if event_id is not None:
             try:
-                if final_status == RunStatus.SUCCEEDED.value:
-                    await services.inbox.mark_done(event_id, workflow_run_id)
-                elif final_status == RunStatus.CANCELLED.value:
+                if already_cancelled or final_status == RunStatus.CANCELLED.value:
+                    logger.info(f"Marking inbox event {event_id} as cancelled (final_status={final_status})")
                     await services.inbox.mark_cancelled(event_id, workflow_run_id)
+                elif final_status == RunStatus.SUCCEEDED.value:
+                    await services.inbox.mark_done(event_id, workflow_run_id)
                 elif final_status == RunStatus.INTERRUPTED.value:
                     # INTERRUPTED is a successfully completed inbox event
                     await services.inbox.mark_done(event_id, workflow_run_id)
@@ -269,6 +315,7 @@ async def execute_turn(event: dict) -> str:
                     await services.inbox.mark_error(event_id, workflow_run_id, error_code)
             except FencedExecutionError:
                 # Another worker already marked it terminal - okay
+                logger.warning(f"FencedExecutionError when updating inbox event {event_id}")
                 pass
 
         return final_status
@@ -315,10 +362,17 @@ async def execute_turn(event: dict) -> str:
 
     except CancelledError:
         # Handle cancellation at activity level
+        already_cancelled = True
+        logger.info(f"Activity cancelled at outer level for event {event_id}")
         if event_id is not None:
             try:
                 await services.inbox.mark_cancelled(event_id, workflow_run_id)
+                logger.info(f"Successfully marked inbox event {event_id} as cancelled at outer level")
             except FencedExecutionError:
+                logger.warning(f"FencedExecutionError when marking inbox event {event_id} as cancelled at outer level")
+                pass
+            except Exception as e:
+                logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled at outer level: {e}")
                 pass
         raise
 
@@ -328,6 +382,43 @@ async def execute_turn(event: dict) -> str:
         raise
 
     finally:
+        # Always update inbox to terminal state - even if we had an exception!
+        # We always want to try, regardless of whether we think we updated it earlier!
+        if event_id is not None:
+            try:
+                # Try to get the final run status one last time if we can
+                target_run_id = None
+                if run is not None:
+                    target_run_id = run.id
+                elif run_id is not None:
+                    target_run_id = run_id
+
+                final_status_for_inbox = final_status
+                final_run_for_inbox = None
+                if target_run_id is not None:
+                    try:
+                        final_run_for_inbox = await services.runs.store.get_run(target_run_id)
+                        if final_run_for_inbox:
+                            final_status_for_inbox = final_run_for_inbox.status.value
+                    except Exception:
+                        # If we can't get the run (e.g., DB is closed in test), just use what we have
+                        pass
+
+                logger.info(f"Finally updating inbox in finally block: final_status_for_inbox={final_status_for_inbox}, event_id={event_id}, workflow_run_id={workflow_run_id}, already_cancelled={already_cancelled}")
+
+                if (already_cancelled
+                    or final_status_for_inbox == RunStatus.CANCELLED.value
+                    or (final_run_for_inbox and final_run_for_inbox.status == RunStatus.CANCELLED)):
+                    logger.info(f"Finally calling mark_cancelled on event {event_id} in finally block")
+                    try:
+                        await services.inbox.mark_cancelled(event_id, workflow_run_id)
+                    except Exception:
+                        # If we can't mark (e.g., DB is closed in test), just skip
+                        pass
+            except Exception:
+                # We tried our best - if something goes wrong in the finally block, just ignore it
+                pass
+
         # Always clear fencing context when done
         clear_fencing_context()
 
@@ -491,4 +582,3 @@ async def dispatch_cron_event(inbox_event: Dict[str, Any]) -> None:
             f"Failed to dispatch cron event: {type(e).__name__}",
             type="InternalError"
         )
-
