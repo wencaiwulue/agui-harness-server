@@ -134,6 +134,14 @@ def get_pypi_wheel_urls() -> list[tuple[str, Path, int]]:
         ("truststore==0.10.5", WHEELHOUSE_DIR / "truststore-0.10.5-py3-none-any.whl", 19017),
         ("pyasn1==0.6.5", WHEELHOUSE_DIR / "pyasn1-0.6.5-py3-none-any.whl", 84807),
         ("pycparser==3.12", WHEELHOUSE_DIR / "pycparser-3.12-py3-none-any.whl", 62600),
+        # Always-on dependencies
+        ("temporalio==1.36.1", WHEELHOUSE_DIR / "temporalio-1.36.1-cp311-abi3-manylinux_2_17_aarch64.whl", None),
+        ("psycopg==3.3.9", WHEELHOUSE_DIR / "psycopg-3.3.9-py3-none-any.whl", None),
+        ("pgvector==0.5.1", WHEELHOUSE_DIR / "pgvector-0.5.1-py3-none-any.whl", None),
+        ("croniter==6.2.4", WHEELHOUSE_DIR / "croniter-6.2.4-py3-none-any.whl", None),
+        ("nexus-rpc==1.5.0", WHEELHOUSE_DIR / "nexus_rpc-1.5.0-py3-none-any.whl", None),
+        ("protobuf==7.36.2", WHEELHOUSE_DIR / "protobuf-7.36.2-cp311-abi3-manylinux_2_17_aarch64.whl", None),
+        ("types-protobuf==7.35.1.20260906", WHEELHOUSE_DIR / "types_protobuf-7.35.1.20260906-py3-none-any.whl", None),
     ]
 
 

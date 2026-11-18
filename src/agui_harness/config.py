@@ -18,3 +18,10 @@ class Settings(BaseSettings):
     pvc_prefix: str = "ah"
     named_workspaces: dict[str, str] | None = None
     execution_deadline_check_interval_seconds: int = 60
+    always_on_enabled: bool = False
+    temporal_host: str = "localhost:7233"
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "agui-harness"
+    memory_model: str = "claude-default"
+    embedding_model: str = "text-embedding-v4"
+    embedding_dimensions: int = 1024
