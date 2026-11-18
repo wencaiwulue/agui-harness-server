@@ -289,6 +289,22 @@ async def test_task_12b2_resume_payload_coverage():
     assert "resume" in temporal_event["payload"]["request"]
 
 
+async def _wait_for_inbox_status(inbox: InboxStore, event_id: str, expected_status: str, timeout_seconds: float = 10.0) -> dict:
+    """Helper to poll for inbox event to reach expected status with bounded retries."""
+    import asyncio
+    start_time = asyncio.get_event_loop().time()
+    while asyncio.get_event_loop().time() - start_time < timeout_seconds:
+        event = await inbox.get_event(event_id)
+        if event and event["status"] == expected_status:
+            return event
+        await asyncio.sleep(0.1)
+    # Last check
+    event = await inbox.get_event(event_id)
+    assert event, f"Event {event_id} not found"
+    assert event["status"] == expected_status, f"Event {event_id} status {event['status']} != {expected_status}"
+    return event
+
+
 @pytest.mark.asyncio
 async def test_task_12b2_http_api_acceptance():
     """Genuine HTTP API acceptance test for Task 12B2.
@@ -300,8 +316,8 @@ async def test_task_12b2_http_api_acceptance():
     - Consumes actual HTTP text/event-stream through RUN_FINISHED
     - Verifies persisted SUCCEEDED and inbox done status
     - Verifies SSE replay without additional workflow activity
-    - Verifies RUN_ID_CONFLICT on different request with same run_id
-    - Verifies invalid-engine case creates FAILED run/RUN_ERROR
+    - Verifies RUN_ID_CONFLICT via real HTTP POST (different thread)
+    - Verifies invalid-engine case creates FAILED run/RUN_ERROR via real HTTP request
     """
     # Create real store and services
     store = SQLiteStore("sqlite+aiosqlite:///:memory:")
@@ -309,6 +325,8 @@ async def test_task_12b2_http_api_acceptance():
 
     # Create thread first
     await store.create_thread("thread-http", "alice", "default", Engine.CLAUDE_CODE, None)
+    # Create second thread for RUN_ID_CONFLICT test (different thread)
+    await store.create_thread("thread-http-2", "alice", "default", Engine.CLAUDE_CODE, None)
 
     # Build real services with fake execution
     execution = FakeExecutionBackend([
@@ -383,33 +401,30 @@ async def test_task_12b2_http_api_acceptance():
             assert persisted_run.id == "run-http-1"
             assert persisted_run.status == RunStatus.SUCCEEDED
 
-            # Wait for the workflow to process the event and mark inbox as done
+            # Wait for the workflow to process the event
             handle = None
             try:
                 handle = env.client.get_workflow_handle(workflow_id)
                 await _wait_for_processed(handle, 1, RunStatus.SUCCEEDED.value)
             except Exception:
-                # Workflow might not exist - that's okay, the API might have handled it directly
+                # Workflow might not exist - that's okay
                 pass
 
-            # Verify persisted state after first request
-            persisted_run = await store.get_run("run-http-1")
-            assert persisted_run is not None
-            assert persisted_run.id == "run-http-1"
-            assert persisted_run.status == RunStatus.SUCCEEDED
-
-            # Verify inbox event is done (or at least terminal)
+            # Find inbox event and poll until it's exactly "done"
             from sqlalchemy.ext.asyncio import AsyncSession
             from sqlalchemy import select
             from agui_harness.store.inbox_models import InboxEventRow
+            inbox_event_id = None
             async with AsyncSession(store.engine) as session:
                 result = await session.execute(
                     select(InboxEventRow).where(InboxEventRow.source_event_id == "run-http-1")
                 )
                 inbox_events = result.scalars().all()
                 assert len(inbox_events) == 1
-                # Accept either "done" or "running" since the API might have completed it directly
-                assert inbox_events[0].status in ("done", "running")
+                inbox_event_id = inbox_events[0].event_id
+
+            # Poll for inbox to be exactly "done"
+            await _wait_for_inbox_status(inbox, inbox_event_id, "done")
 
             # Get workflow processed count after first request
             try:
@@ -442,25 +457,24 @@ async def test_task_12b2_http_api_acceptance():
             except Exception:
                 pass
 
-            # Verify inbox event creation would fail with RUN_ID_CONFLICT for different payload
-            different_payload = {
-                "threadId": "thread-http",
+            # RUN_ID_CONFLICT via real HTTP POST - different thread_id
+            conflict_payload = {
+                "threadId": "thread-http-2",  # Different thread!
                 "runId": "run-http-1",  # Same run_id!
-                "messages": [{"role": "user", "content": "different message"}],  # Different!
+                "messages": [{"role": "user", "content": "hello"}],
                 "forwardedProps": {"engine": "claude_code", "workspace": "default"},
             }
 
-            # Directly test the inbox store for conflict check (the API would replay for terminal state)
-            from agui_harness.errors import HarnessError
-            with pytest.raises(HarnessError) as exc_info:
-                await inbox.create_ag_ui_event(
-                    user_id="alice",
-                    thread_id="thread-http",
-                    run_id="run-http-1",
-                    event_type="prompt",
-                    raw_request=different_payload
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                conflict_response = await client.post(
+                    "/v1/agui/runs",
+                    headers={"X-User-ID": "alice"},
+                    json=conflict_payload,
+                    timeout=30.0
                 )
-            assert exc_info.value.code == "RUN_ID_CONFLICT"
+                assert conflict_response.status_code == 409
+                conflict_json = conflict_response.json()
+                assert conflict_json["code"] == "RUN_ID_CONFLICT"
 
             # Cleanup workflow for next test
             try:
@@ -469,7 +483,7 @@ async def test_task_12b2_http_api_acceptance():
             except Exception:
                 pass
 
-    # Now test invalid-engine case - should create FAILED run/RUN_ERROR
+    # Now test invalid-engine case - real HTTP request, no pre-created FAILED run
     # Create new store for clean state
     store2 = SQLiteStore("sqlite+aiosqlite:///:memory:")
     await store2.migrate()
@@ -490,60 +504,40 @@ async def test_task_12b2_http_api_acceptance():
             temporal_client=env2.client
         )
 
-        # First, let's create a situation where execute_turn would fail with INVALID_ENGINE
-        # by having an existing run that's in a terminal FAILED state with RUN_ERROR
-        failed_run = await store2.create_run(
-            "run-failed-1",
-            "thread-invalid",
-            RunKind.PROMPT,
-            "hash123"
-        )
-        await store2.set_run_status(
-            "run-failed-1",
-            RunStatus.FAILED,
-            "INVALID_ENGINE"
-        )
-        await store2.append_event(
-            failed_run,
-            "RUN_ERROR",
-            {
-                "type": "RUN_ERROR",
-                "code": "INVALID_ENGINE",
-                "message": "Invalid engine"
-            }
-        )
-        await store2.append_event(
-            failed_run,
-            "RUN_FINISHED",
-            {
-                "type": "RUN_FINISHED",
-                "finalStatus": "FAILED"
-            }
-        )
-
-        # Now POST with same run_id - should replay the RUN_ERROR
-        replay_payload = {
+        # POST with invalid engine (different from thread's engine) - should trigger ENGINE_MISMATCH
+        invalid_payload = {
             "threadId": "thread-invalid",
-            "runId": "run-failed-1",
+            "runId": "run-invalid-1",
             "messages": [],
-            "forwardedProps": {"engine": "claude_code", "workspace": "default"},
+            "forwardedProps": {"engine": "codex", "workspace": "default"},  # Different from CLAUDE_CODE
         }
 
         async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client:
-            replay_response = await client.post(
+            invalid_response = await client.post(
                 "/v1/agui/runs",
                 headers={"X-User-ID": "alice"},
-                json=replay_payload,
+                json=invalid_payload,
                 timeout=30.0
             )
-            assert replay_response.status_code == 200
-            replay_text = replay_response.text
-            assert "RUN_ERROR" in replay_text
-            assert "RUN_FINISHED" in replay_text
-            assert "FAILED" in replay_text
+            # Should return 200 and stream RUN_ERROR
+            assert invalid_response.status_code == 200
+            invalid_text = invalid_response.text
+            assert "RUN_ERROR" in invalid_text
+            assert "RUN_FINISHED" in invalid_text
+            assert "FAILED" in invalid_text
 
         # Verify the FAILED run state is correct
-        verify_failed = await store2.get_run("run-failed-1")
+        verify_failed = await store2.get_run("run-invalid-1")
         assert verify_failed is not None
         assert verify_failed.status == RunStatus.FAILED
         assert verify_failed.error_code == "INVALID_ENGINE"
+
+        # Verify inbox event is marked as error
+        async with AsyncSession(store2.engine) as session:
+            result = await session.execute(
+                select(InboxEventRow).where(InboxEventRow.source_event_id == "run-invalid-1")
+            )
+            inbox_events = result.scalars().all()
+            if inbox_events:
+                # If inbox event was created, it should be marked as error
+                await _wait_for_inbox_status(inbox2, inbox_events[0].event_id, "error")
