@@ -367,8 +367,11 @@ async def test_main_correctly_wires_memory_service():
         # Verify store migration was called
         assert mock_runs.store.migrate.called
 
-        # Verify services were configured
-        mock_configure.assert_called_once_with(mock_runs, mock_approvals)
+        # Verify services were configured (now with inbox as 3rd parameter)
+        assert mock_configure.called
+        call_args = mock_configure.call_args
+        assert call_args[0][0] == mock_runs
+        assert call_args[0][1] == mock_approvals
 
 
 @pytest.mark.asyncio

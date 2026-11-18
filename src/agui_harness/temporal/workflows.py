@@ -96,7 +96,23 @@ class AgentThreadWorkflow:
                         start_to_close_timeout=timedelta(hours=1),
                         retry_policy=RetryPolicy(
                             maximum_attempts=0,
-                            non_retryable_error_types=["InvalidEventType"],
+                            non_retryable_error_types=[
+                                "InvalidEventType",
+                                "RUN_ID_CONFLICT",
+                                "INVALID_ENGINE",
+                                "INVALID_MODEL",
+                                "FORBIDDEN",
+                                "ENGINE_MISMATCH",
+                                "INVALID_RESUME",
+                                "INTERRUPT_CONFLICT",
+                                "INTERRUPT_EXPIRED",
+                                "EXECUTION_UNKNOWN",
+                                "QUOTA_EXCEEDED",
+                                "NOT_FOUND",
+                                "INVALID_STATUS",
+                                "EVENT_CLAIMED",
+                                "FENCED",
+                            ],
                         ),
                     )
                     self._last_status = status

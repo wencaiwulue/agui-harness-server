@@ -37,6 +37,7 @@ from agui_harness.memory.service import MemoryService
 from agui_harness.memory.client import LiteLLMSummaryClient
 from agui_harness.store.models import ThreadRow
 from agui_harness.store.memory_models import MemoryDocumentRow
+from agui_harness.store.inbox import InboxStore
 
 # Logger with no sensitive information
 logger = logging.getLogger(__name__)
@@ -236,6 +237,9 @@ async def main(
     # Migrate the store
     await runs.store.migrate()
 
+    # Create inbox store
+    inbox = InboxStore(runs.store)
+
     # Create MemoryService with configured settings
     memory_service = MemoryService(
         url=settings.database_url,
@@ -254,7 +258,7 @@ async def main(
     await memory_service.migrate()
 
     # Configure services for Temporal activities
-    configure_services(runs, approvals)
+    configure_services(runs, approvals, inbox)
     configure_curation_service(memory_service)
 
     # Connect to Temporal

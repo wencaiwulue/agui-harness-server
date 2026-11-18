@@ -281,6 +281,86 @@ class RunService:
                     del self.execution_for[run.thread_id]
                     self.execution_origin.pop(run.thread_id, None)
 
+    async def handle_orphan_run(self, run_id: str, user_id: str) -> Run:
+        """Handle an orphan active run from a previous worker.
+
+        If the run is already terminal, returns it without changes.
+        If it's QUEUED/RUNNING, marks it FAILED with EXECUTION_UNKNOWN
+        and cleans up resources.
+
+        Args:
+            run_id: The run ID to check
+            user_id: The user ID (for cleanup)
+
+        Returns:
+            The final state of the run
+        """
+        existing_run = await self.store.get_run(run_id)
+        if existing_run is None:
+            return None
+
+        # If already terminal, return it
+        if existing_run.status in (
+            RunStatus.SUCCEEDED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+            RunStatus.INTERRUPTED,
+        ):
+            return existing_run
+
+        # Best-effort cleanup: revoke leases and close sessions
+        try:
+            active_sessions = await self.store.active_execution_sessions_for_thread(
+                existing_run.thread_id
+            )
+            for session in active_sessions:
+                try:
+                    await self.execution.close(session)
+                except Exception:
+                    pass
+                try:
+                    await self.store.complete_execution_session(
+                        session.id, ExecutionSessionStatus.FAILED
+                    )
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        try:
+            active_leases = await self.store.active_leases_for_thread(
+                existing_run.thread_id
+            )
+            for lease in active_leases:
+                try:
+                    await self.credentials.revoke(lease)
+                except Exception:
+                    pass
+                try:
+                    await self.store.revoke_lease(lease.provider_ref)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        # Mark the run as failed with EXECUTION_UNKNOWN
+        updated_run = await self.store.set_run_status(
+            run_id, RunStatus.FAILED, "EXECUTION_UNKNOWN"
+        )
+
+        # Record the error event
+        await self.store.append_event(
+            updated_run,
+            "RUN_ERROR",
+            {
+                "type": "RUN_ERROR",
+                "code": "EXECUTION_UNKNOWN",
+                "message": "Previous execution state unknown after worker failure",
+            },
+        )
+
+        return updated_run
+
     def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
         asyncio.create_task(self._drive_resume(run, session, decisions, origin_run_id))
 

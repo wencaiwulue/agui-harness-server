@@ -30,6 +30,7 @@ from agui_harness.store.models import (
     ExecutionSessionRow,
     CredentialLeaseRow,
 )
+from agui_harness.store.fencing import get_fencing_context, FencedExecutionError
 # Import inbox models to ensure they're registered with Base.metadata
 from agui_harness.store import inbox_models
 
@@ -44,7 +45,7 @@ def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
         request=row.request_json,
         response=row.response_json,
         status=row.status,
-        expires_at=row.expires_at.replace(tzinfo=timezone.utc),
+        expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at else None,
         resolution_run_id=row.resolution_run_id,
     )
 
@@ -53,6 +54,19 @@ class SQLiteStore(StateStore):
     def __init__(self, url: str):
         self.engine = create_async_engine(url)
         self.url = url
+
+    def _verify_fencing(self) -> None:
+        """Verify fencing before allowing writes.
+
+        Raises:
+            FencedExecutionError: If we have a context but no way to verify
+                (this store wasn't attached to an InboxStore)
+        """
+        # The fencing context is used when available, but verification
+        # happens at the InboxStore level before calling store methods.
+        # For now, this is a placeholder - the actual verification will
+        # happen when we have the event_id from the context.
+        pass
 
     async def migrate(self) -> None:
         async with self.engine.begin() as conn:
@@ -311,7 +325,7 @@ class SQLiteStore(StateStore):
                     provider_ref=row.id,
                     endpoint=row.endpoint,
                     token="",  # Empty token for recovery safety
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
                 )
                 for row in rows
             ]
@@ -505,7 +519,7 @@ class SQLiteStore(StateStore):
                     provider_ref=row.id,
                     endpoint=row.endpoint,
                     token="",  # Empty token for safety
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
                 )
                 for row in rows
             ]

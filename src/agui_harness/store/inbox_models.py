@@ -22,6 +22,8 @@ class InboxEventRow(Base):
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)
     error_code = Column(String, nullable=True)
+    # Fencing token: Temporal workflow_run_id that owns this event
+    workflow_run_id = Column(String, nullable=True, index=True)
 
     __table_args__ = (
         UniqueConstraint("source", "source_event_id", name="uix_source_event"),

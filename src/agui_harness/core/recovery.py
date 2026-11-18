@@ -19,8 +19,17 @@ class RecoveryService:
         self._execution_deadline_task = None
         self._running = False
 
-    async def reconcile(self):
-        """Reconcile the system state after a restart."""
+    async def reconcile(self, skip: bool = False):
+        """Reconcile the system state after a restart.
+
+        Args:
+            skip: If True, skip the full reconciliation (for always-on mode)
+        """
+        if skip:
+            # In always-on mode, don't mark everything as EXECUTION_LOST
+            # Orphan handling will happen per-event when needed
+            return
+
         # Mark QUEUED and RUNNING runs as FAILED with EXECUTION_LOST
         for run in await self.store.runs_in_status([RunStatus.QUEUED, RunStatus.RUNNING]):
             # Never mark INTERRUPTED as SUCCEEDED (run is already QUEUED/RUNNING here)
