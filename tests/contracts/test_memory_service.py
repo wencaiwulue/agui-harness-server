@@ -558,3 +558,250 @@ async def test_vector_index_exists():
 
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_sensitive_path_rejection():
+    """Reject obvious host-sensitive paths while allowing workspace paths."""
+    from agui_harness.memory.service import MemoryService
+
+    service = MemoryService(
+        os.environ["AH_TEST_POSTGRES_URL"],
+        embedding_model="text-embedding-v4",
+        dimensions=1024,
+    )
+    await service.migrate()
+    await _clear_memory_tables(service)
+
+    try:
+        # macOS sensitive paths
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "File at /Users/alice/.ssh/id_rsa",
+                [0.0] * 1024
+            )
+
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Temp at /var/folders/zz/zyxvpxvq6csfxvn_n000000000000T/",
+                [0.0] * 1024
+            )
+
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Private temp at /private/var/folders/zz/zyxvpxvq6csfxvn_n000000000000T/",
+                [0.0] * 1024
+            )
+
+        # Linux sensitive paths
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Home at /home/alice/.bashrc",
+                [0.0] * 1024
+            )
+
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Root at /root/.ssh",
+                [0.0] * 1024
+            )
+
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "SSH at /etc/ssh/ssh_host_rsa_key",
+                [0.0] * 1024
+            )
+
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Passwd at /etc/passwd",
+                [0.0] * 1024
+            )
+
+        # Windows sensitive paths
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Windows at C:\\Users\\Alice\\Documents\\secret.txt",
+                [0.0] * 1024
+            )
+
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Windows drive at D:\\Users\\Bob\\.ssh\\id_rsa",
+                [0.0] * 1024
+            )
+
+        # Workspace paths are allowed
+        doc = await service.write_memory(
+            "alice", "t1", "instruction",
+            "Workspace at /workspaces/myproject/src/main.py",
+            [0.0] * 1024
+        )
+        assert doc is not None
+        assert "/workspaces/myproject" in doc.content
+
+        # Normal content without paths is allowed
+        doc2 = await service.write_memory(
+            "alice", "t1", "instruction",
+            "This is just a normal memory without any sensitive paths",
+            [0.0] * 1024
+        )
+        assert doc2 is not None
+
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_embedding_nan_inf_rejection():
+    """Reject NaN, +Inf, -Inf, and non-numeric values in embeddings."""
+    from agui_harness.memory.service import MemoryService
+
+    service = MemoryService(
+        os.environ["AH_TEST_POSTGRES_URL"],
+        embedding_model="text-embedding-v4",
+        dimensions=1024,
+    )
+    await service.migrate()
+    await _clear_memory_tables(service)
+
+    try:
+        # Create valid base embedding
+        valid_embedding = [0.0] * 1024
+
+        # NaN at position 42
+        nan_embedding = valid_embedding.copy()
+        nan_embedding[42] = float("nan")
+        with pytest.raises(ValueError, match="NaN") as exc_info:
+            await service.write_memory(
+                "alice", "t1", "instruction", "test", nan_embedding
+            )
+        assert "index 42" in str(exc_info.value)
+        # Don't echo the value more than necessary
+        assert "NaN" in str(exc_info.value)
+
+        # +Inf at position 100
+        inf_embedding = valid_embedding.copy()
+        inf_embedding[100] = float("inf")
+        with pytest.raises(ValueError, match="infinite") as exc_info:
+            await service.write_memory(
+                "alice", "t1", "instruction", "test", inf_embedding
+            )
+        assert "index 100" in str(exc_info.value)
+
+        # -Inf at position 500
+        neg_inf_embedding = valid_embedding.copy()
+        neg_inf_embedding[500] = float("-inf")
+        with pytest.raises(ValueError, match="infinite") as exc_info:
+            await service.write_memory(
+                "alice", "t1", "instruction", "test", neg_inf_embedding
+            )
+        assert "index 500" in str(exc_info.value)
+
+        # Boolean values
+        bool_embedding = valid_embedding.copy()
+        bool_embedding[200] = True
+        with pytest.raises(ValueError, match="boolean") as exc_info:
+            await service.write_memory(
+                "alice", "t1", "instruction", "test", bool_embedding
+            )
+        assert "index 200" in str(exc_info.value)
+
+        bool_embedding_false = valid_embedding.copy()
+        bool_embedding_false[201] = False
+        with pytest.raises(ValueError, match="boolean"):
+            await service.write_memory(
+                "alice", "t1", "instruction", "test", bool_embedding_false
+            )
+
+        # Non-numeric values (string)
+        str_embedding = valid_embedding.copy()
+        str_embedding[300] = "not a number"
+        with pytest.raises(ValueError, match="only numeric values") as exc_info:
+            await service.write_memory(
+                "alice", "t1", "instruction", "test", str_embedding
+            )
+        assert "index 300" in str(exc_info.value)
+        assert "str" in str(exc_info.value)
+
+        # Non-numeric values (None)
+        none_embedding = valid_embedding.copy()
+        none_embedding[301] = None
+        with pytest.raises(ValueError, match="only numeric values") as exc_info:
+            await service.write_memory(
+                "alice", "t1", "instruction", "test", none_embedding
+            )
+        assert "index 301" in str(exc_info.value)
+
+        # Also test search with invalid embeddings
+        with pytest.raises(ValueError, match="NaN"):
+            await service.search_memories("alice", "t1", nan_embedding)
+
+        with pytest.raises(ValueError, match="infinite"):
+            await service.search_memories("alice", "t1", inf_embedding)
+
+        with pytest.raises(ValueError, match="boolean"):
+            await service.search_memories("alice", "t1", bool_embedding)
+
+        # Valid embedding still works
+        doc = await service.write_memory(
+            "alice", "t1", "instruction", "valid test", valid_embedding
+        )
+        assert doc is not None
+
+        results = await service.search_memories("alice", "t1", valid_embedding)
+        assert len(results) == 1
+
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_workspace_plus_credential_rejection():
+    """Workspace path plus real-looking credential is still rejected."""
+    from agui_harness.memory.service import MemoryService
+
+    service = MemoryService(
+        os.environ["AH_TEST_POSTGRES_URL"],
+        embedding_model="text-embedding-v4",
+        dimensions=1024,
+    )
+    await service.migrate()
+    await _clear_memory_tables(service)
+
+    try:
+        # Workspace path with API key - should reject
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "File at /workspaces/myproject with key sk-ant-api03-abc123-xyz-abcdefghijklmnopqrstuvwxyzabcdef",
+                [0.0] * 1024
+            )
+
+        # Workspace path with Bearer token - should reject
+        with pytest.raises(ValueError, match="sensitive content"):
+            await service.write_memory(
+                "alice", "t1", "instruction",
+                "Bearer abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz at /workspaces/test",
+                [0.0] * 1024
+            )
+
+        # Workspace path alone - should allow
+        doc = await service.write_memory(
+            "alice", "t1", "instruction",
+            "Just /workspaces/myproject/src/main.py without secrets",
+            [0.0] * 1024
+        )
+        assert doc is not None
+
+    finally:
+        await service.close()

@@ -16,6 +16,7 @@ Enforces:
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import uuid
 from typing import Any, Sequence
@@ -35,10 +36,23 @@ SECRET_PATTERNS = [
     re.compile(r"sk-[a-zA-Z0-9-_]{20,}", re.IGNORECASE),
     # Bearer tokens in header format
     re.compile(r"Authorization:\s*Bearer\s+[a-zA-Z0-9-_]{10,}", re.IGNORECASE),
+    # Raw Bearer tokens (without header name)
+    re.compile(r"Bearer\s+[a-zA-Z0-9-_]{20,}", re.IGNORECASE),
     # Private keys
     re.compile(r"-----BEGIN\s+(RSA\s+|OPENSSH\s+|EC\s+)?PRIVATE\s+KEY-----", re.IGNORECASE),
     # Stack traces
     re.compile(r"Traceback\s+\(most\s+recent\s+call\s+last\):", re.IGNORECASE),
+    # macOS sensitive paths
+    re.compile(r"/Users/[^/]+", re.IGNORECASE),
+    re.compile(r"/var/folders/[^/]+", re.IGNORECASE),
+    re.compile(r"/private/var/folders/[^/]+", re.IGNORECASE),
+    # Linux sensitive paths
+    re.compile(r"/home/[^/]+", re.IGNORECASE),
+    re.compile(r"/root/[^/]*", re.IGNORECASE),
+    re.compile(r"/etc/ssh/[^/]*", re.IGNORECASE),
+    re.compile(r"/etc/passwd", re.IGNORECASE),
+    # Windows sensitive paths (any drive letter)
+    re.compile(r"[A-Za-z]:\\Users\\[^\\]+", re.IGNORECASE),
 ]
 
 ALLOWED_KINDS = {"instruction", "note", "progress"}
@@ -123,16 +137,29 @@ class MemoryService:
                 raise ValueError("content contains potentially sensitive content; not written")
 
     def _validate_embedding(self, embedding: Sequence[float]) -> None:
-        """Validate embedding dimensions.
+        """Validate embedding dimensions and values.
 
         Args:
             embedding: Vector to validate
 
         Raises:
-            ValueError: If embedding has wrong dimensions
+            ValueError: If embedding has wrong dimensions or invalid values
         """
         if len(embedding) != self.dimensions:
             raise ValueError(f"embedding must have {self.dimensions} dimensions, got {len(embedding)}")
+        # Check for NaN, Inf, -Inf, or non-numeric values
+        for i, val in enumerate(embedding):
+            # Check if it's a boolean first (bool is subclass of int)
+            if isinstance(val, bool):
+                raise ValueError(f"embedding must not contain boolean values, got {val} at index {i}")
+            # Check if it's a number
+            if not isinstance(val, (int, float)):
+                raise ValueError(f"embedding must contain only numeric values, got {type(val).__name__} at index {i}")
+            # Check for NaN and infinity
+            if math.isnan(val):
+                raise ValueError(f"embedding must not contain NaN values at index {i}")
+            if math.isinf(val):
+                raise ValueError(f"embedding must not contain infinite values at index {i}")
 
     def _validate_kind(self, kind: str) -> None:
         """Validate memory kind.
