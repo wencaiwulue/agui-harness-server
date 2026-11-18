@@ -32,7 +32,8 @@ from agui_harness.store.models import (
 )
 from agui_harness.store.fencing import get_fencing_context, FencedExecutionError
 # Import inbox models to ensure they're registered with Base.metadata
-from agui_harness.store import inbox_models
+from agui_harness.store import inbox_models  # noqa: F401
+from agui_harness.store.inbox_models import InboxEventRow
 
 
 def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
@@ -55,23 +56,71 @@ class SQLiteStore(StateStore):
         self.engine = create_async_engine(url)
         self.url = url
 
-    def _verify_fencing(self) -> None:
+    async def _verify_fencing(self) -> None:
         """Verify fencing before allowing writes.
 
+        If we have a fencing context with an event_id and workflow_run_id,
+        verify that the event exists and either:
+        1. Has no workflow_run_id yet, OR
+        2. Has a workflow_run_id equal to the current token
+
         Raises:
-            FencedExecutionError: If we have a context but no way to verify
-                (this store wasn't attached to an InboxStore)
+            FencedExecutionError: If the event is owned by another workflow
         """
-        # The fencing context is used when available, but verification
-        # happens at the InboxStore level before calling store methods.
-        # For now, this is a placeholder - the actual verification will
-        # happen when we have the event_id from the context.
-        pass
+        event_id, workflow_run_id = get_fencing_context()
+
+        # Legacy context (None, None) is unrestricted
+        if event_id is None and workflow_run_id is None:
+            return
+
+        # If we have an event_id but no workflow_run_id, that's odd but allow
+        if event_id is None:
+            return
+
+        # Look up the event in the database
+        async with AsyncSession(self.engine) as session:
+            row = await session.get(InboxEventRow, event_id)
+
+            # If event doesn't exist, allow (might be pre-inbox mode)
+            if row is None:
+                return
+
+            # If event has no workflow_run_id yet, allow (we're claiming it)
+            if row.workflow_run_id is None:
+                return
+
+            # If event has our workflow_run_id, allow
+            if row.workflow_run_id == workflow_run_id:
+                return
+
+            # Otherwise, blocked by another workflow
+            raise FencedExecutionError(
+                f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
+            )
 
     async def migrate(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(lambda c: c.execute(text("PRAGMA journal_mode=WAL")))
+
+            # First create all tables - this is idempotent
             await conn.run_sync(Base.metadata.create_all)
+
+            # Now check if workflow_run_id column exists on inbox_events (for upgrades from old versions)
+            dialect = self.engine.dialect.name
+            if dialect == "sqlite":
+                result = await conn.execute(text("PRAGMA table_info(inbox_events)"))
+                columns = [row[1] for row in result]
+                if "workflow_run_id" not in columns:
+                    await conn.execute(text("ALTER TABLE inbox_events ADD COLUMN workflow_run_id TEXT"))
+                    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inbox_events_workflow_run_id ON inbox_events(workflow_run_id)"))
+            elif dialect == "postgresql":
+                result = await conn.execute(text("""
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_name = 'inbox_events' AND column_name = 'workflow_run_id'
+                """))
+                if not result.fetchone():
+                    await conn.execute(text("ALTER TABLE inbox_events ADD COLUMN workflow_run_id TEXT"))
+                    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inbox_events_workflow_run_id ON inbox_events(workflow_run_id)"))
 
     async def close(self) -> None:
         await self.engine.dispose()
@@ -79,6 +128,7 @@ class SQLiteStore(StateStore):
     async def create_thread(
         self, thread_id: str, user_id: str, workspace_id: str, engine: Engine, model: str | None
     ) -> Thread:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = ThreadRow(
@@ -101,6 +151,7 @@ class SQLiteStore(StateStore):
     async def create_run(
         self, run_id: str, thread_id: str, kind: RunKind, request_hash: str
     ) -> Run:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 existing = await session.get(RunRow, run_id)
@@ -131,6 +182,7 @@ class SQLiteStore(StateStore):
     async def set_run_status(
         self, run_id: str, status: RunStatus, error_code: str | None = None
     ) -> Run:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = await session.get(RunRow, run_id)
@@ -157,6 +209,7 @@ class SQLiteStore(StateStore):
             return result or 0
 
     async def append_event(self, run: Run, event_type: str, payload: dict[str, Any]) -> StoredEvent:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 next_seq = await session.scalar(
@@ -207,6 +260,7 @@ class SQLiteStore(StateStore):
         model: str | None,
         lease: CredentialLease,
     ) -> ExecutionSession:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = ExecutionSessionRow(
@@ -281,6 +335,7 @@ class SQLiteStore(StateStore):
             return sessions
 
     async def complete_execution_session(self, session_id: str, final_status: ExecutionSessionStatus) -> None:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = await session.get(ExecutionSessionRow, session_id)
@@ -292,6 +347,7 @@ class SQLiteStore(StateStore):
     async def create_lease(
         self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime, thread_id: str
     ) -> None:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = CredentialLeaseRow(
@@ -305,6 +361,7 @@ class SQLiteStore(StateStore):
                 session.add(row)
 
     async def revoke_lease(self, lease_id: str) -> None:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = await session.get(CredentialLeaseRow, lease_id)
@@ -357,6 +414,7 @@ class SQLiteStore(StateStore):
         request: dict[str, Any],
         ttl_seconds: int,
     ) -> InterruptRecord:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 # Store naive UTC datetime in SQLite
@@ -398,14 +456,15 @@ class SQLiteStore(StateStore):
         status: InterruptStatus,
         response: dict[str, Any] | None,
     ) -> None:
-        if status not in [InterruptStatus.RESOLVED, InterruptStatus.CANCELLED]:
-            raise HarnessError(
-                "INVALID_STATUS",
-                f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
-                409,
-            )
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
+                if status not in [InterruptStatus.RESOLVED, InterruptStatus.CANCELLED]:
+                    raise HarnessError(
+                        "INVALID_STATUS",
+                        f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
+                        409,
+                    )
                 result = await session.execute(
                     update(InterruptRow)
                     .where(InterruptRow.id == interrupt_id, InterruptRow.status == InterruptStatus.OPEN)
@@ -419,7 +478,7 @@ class SQLiteStore(StateStore):
         select_predicate,
         update_values,
     ) -> list[InterruptRecord]:
-        """Helper for shared select-IDs -> conditional-update -> fetch pattern."""
+        """Helper for shared select IDs -> conditional update -> fetch pattern."""
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 # First get the IDs
@@ -444,6 +503,7 @@ class SQLiteStore(StateStore):
                 return [_interrupt_row_to_record(row) for row in rows]
 
     async def expire_open_interrupts(self, now: datetime) -> list[InterruptRecord]:
+        await self._verify_fencing()
         naive_now = now.replace(tzinfo=None) if now.tzinfo else now
         return await self._update_interrupts_with_predicate(
             select_predicate=(
@@ -454,6 +514,7 @@ class SQLiteStore(StateStore):
         )
 
     async def invalidate_open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
+        await self._verify_fencing()
         return await self._update_interrupts_with_predicate(
             select_predicate=(
                 InterruptRow.thread_id == thread_id,
@@ -463,6 +524,7 @@ class SQLiteStore(StateStore):
         )
 
     async def invalidate_all_open_interrupts(self) -> list[InterruptRecord]:
+        await self._verify_fencing()
         return await self._update_interrupts_with_predicate(
             select_predicate=(InterruptRow.status == InterruptStatus.OPEN,),
             update_values={"status": InterruptStatus.INVALIDATED},
@@ -525,6 +587,7 @@ class SQLiteStore(StateStore):
             ]
 
     async def update_native_session_ref(self, session_id: str, native_session_ref: str) -> None:
+        await self._verify_fencing()
         async with AsyncSession(self.engine) as session:
             async with session.begin():
                 row = await session.get(ExecutionSessionRow, session_id)

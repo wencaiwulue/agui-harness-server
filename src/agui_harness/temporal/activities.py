@@ -2,7 +2,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError, CancelledError
 from agui_harness.temporal.services import get_services
 from agui_harness.domain import RunStatus
-from agui_harness.store.fencing import set_fencing_context, FencedExecutionError
+from agui_harness.store.fencing import set_fencing_context, clear_fencing_context, FencedExecutionError
 from agui_harness.errors import HarnessError
 
 
@@ -43,6 +43,14 @@ async def execute_turn(event: dict) -> str:
                 event["payload"].get("request", {}) if isinstance(event.get("payload"), dict) else event.get("payload", {}),
                 event["payload"].get("request_hash", "") if isinstance(event.get("payload"), dict) else "",
             )
+        elif event["event_type"] == "cancel":
+            # Handle cancel event type
+            payload = event.get("payload", {}) if isinstance(event.get("payload"), dict) else {}
+            request = payload.get("request", {}) if isinstance(payload, dict) else payload
+            thread_id = request.get("thread_id", request.get("threadId"))
+            run_id = request.get("run_id", request.get("runId"))
+            await services.approvals.cancel(event["user_id"], thread_id, run_id)
+            return RunStatus.CANCELLED.value
         else:
             # Unsupported event type - non-retryable
             raise ApplicationError(
@@ -61,87 +69,119 @@ async def execute_turn(event: dict) -> str:
     # Set fencing context for this activity
     set_fencing_context(event_id, workflow_run_id)
 
-    # Extract request and request_hash from payload
-    payload = event.get("payload", {})
-    if isinstance(payload, dict):
-        request = payload.get("request", {})
-        request_hash = payload.get("request_hash", "")
-    else:
-        request = payload
-        request_hash = ""
-
-    # Extract run_id from request
-    run_id = None
-    if isinstance(request, dict):
-        run_id = request.get("runId")
-
-    # First, check if we have an inbox configured
-    if event_id is not None:
-        # Check for existing run via inbox event
-        event_data = await services.inbox.get_event(event_id)
-        if event_data and event_data.get("status") in ("done", "error", "cancelled"):
-            # Event already completed, don't re-execute
-            if event_data.get("status") == "done":
-                return RunStatus.SUCCEEDED.value
-            elif event_data.get("status") == "cancelled":
-                return RunStatus.CANCELLED.value
-            else:
-                return RunStatus.FAILED.value
-
-        # Mark as running
-        try:
-            await services.inbox.mark_running(event_id, workflow_run_id)
-        except FencedExecutionError:
-            # Another worker already claimed this event
-            raise ApplicationError(
-                "Event already claimed by another workflow",
-                type="EVENT_CLAIMED",
-                non_retryable=True,
-            )
-
-    # Check for orphan run first - only when inbox is configured
-    if run_id and services.inbox is not None:
-        existing_run = await services.runs.get_run(run_id)
-        if existing_run:
-            if existing_run.status in (
-                RunStatus.SUCCEEDED,
-                RunStatus.FAILED,
-                RunStatus.CANCELLED,
-                RunStatus.INTERRUPTED,
-            ):
-                # Already terminal - just return the status
-                if event_id:
-                    if existing_run.status == RunStatus.SUCCEEDED:
-                        await services.inbox.mark_done(event_id, workflow_run_id)
-                    elif existing_run.status == RunStatus.CANCELLED:
-                        await services.inbox.mark_cancelled(event_id, workflow_run_id)
-                    else:
-                        await services.inbox.mark_error(
-                            event_id, workflow_run_id, existing_run.error_code or "UNKNOWN"
-                        )
-                return existing_run.status.value
-            elif existing_run.status in (RunStatus.QUEUED, RunStatus.RUNNING):
-                # Orphan active run - mark as EXECUTION_UNKNOWN
-                await services.runs.handle_orphan_run(run_id, user_id)
-                # Don't re-execute - return FAILED
-                if event_id:
-                    try:
-                        await services.inbox.mark_error(event_id, workflow_run_id, "EXECUTION_UNKNOWN")
-                    except FencedExecutionError:
-                        pass
-                return RunStatus.FAILED.value
-
-    # Actually execute the turn
     try:
+        # Extract request and request_hash from payload
+        payload = event.get("payload", {}) if isinstance(event.get("payload"), dict) else {}
+        if isinstance(payload, dict):
+            request = payload.get("request", {})
+            request_hash = payload.get("request_hash", "")
+        else:
+            request = payload
+            request_hash = ""
+
+        # Get run_id from event first, then from request
+        run_id = event.get("run_id")
+        if run_id is None and isinstance(request, dict):
+            run_id = request.get("run_id", request.get("runId"))
+
+        # First, check if we have an inbox configured
+        if event_id is not None:
+            # Check for existing run via inbox event
+            event_data = await services.inbox.get_event(event_id)
+            if event_data:
+                status = event_data.get("status")
+                if status in ("done", "error", "cancelled"):
+                    # Event already completed - return the actual persisted run status
+                    if run_id:
+                        existing_run = await services.runs.store.get_run(run_id)
+                        if existing_run:
+                            return existing_run.status.value
+                    # Fall back based on inbox status
+                    if status == "done":
+                        return RunStatus.SUCCEEDED.value
+                    elif status == "cancelled":
+                        return RunStatus.CANCELLED.value
+                    else:
+                        return RunStatus.FAILED.value
+                elif status in ("dispatched", "running"):
+                    # Check if the event is already owned by another workflow
+                    event_workflow = event_data.get("workflow_run_id")
+                    if event_workflow and event_workflow != workflow_run_id:
+                        raise FencedExecutionError(
+                            f"Event {event_id} already claimed by workflow {event_workflow}"
+                        )
+
+            # Mark as running
+            try:
+                await services.inbox.mark_running(event_id, workflow_run_id)
+            except FencedExecutionError:
+                # Another worker already claimed this event
+                raise ApplicationError(
+                    "Event already claimed by another workflow",
+                    type="EVENT_CLAIMED",
+                    non_retryable=True,
+                )
+
+        # Handle cancel event type first
+        if event["event_type"] == "cancel":
+            thread_id = request.get("thread_id", request.get("threadId")) if isinstance(request, dict) else None
+            await services.approvals.cancel(user_id, thread_id, run_id)
+            if event_id is not None:
+                await services.inbox.mark_cancelled(event_id, workflow_run_id)
+            return RunStatus.CANCELLED.value
+
+        # Check for orphan run - only if we have a run_id and the run is QUEUED/RUNNING
+        orphan_marked = False
+        if run_id:
+            existing_run = await services.runs.store.get_run(run_id)
+            if existing_run:
+                if existing_run.status in (
+                    RunStatus.SUCCEEDED,
+                    RunStatus.FAILED,
+                    RunStatus.CANCELLED,
+                    RunStatus.INTERRUPTED,
+                ):
+                    # Already terminal - mark inbox done/cancelled/error appropriately
+                    if event_id is not None:
+                        try:
+                            if existing_run.status == RunStatus.SUCCEEDED:
+                                await services.inbox.mark_done(event_id, workflow_run_id)
+                            elif existing_run.status == RunStatus.CANCELLED:
+                                await services.inbox.mark_cancelled(event_id, workflow_run_id)
+                            elif existing_run.status == RunStatus.INTERRUPTED:
+                                # INTERRUPTED is a successfully completed inbox event
+                                await services.inbox.mark_done(event_id, workflow_run_id)
+                            else:
+                                await services.inbox.mark_error(
+                                    event_id, workflow_run_id, existing_run.error_code or "UNKNOWN"
+                                )
+                        except FencedExecutionError:
+                            pass
+                    return existing_run.status.value
+                elif existing_run.status in (RunStatus.QUEUED, RunStatus.RUNNING):
+                    # Orphan active run - mark as EXECUTION_UNKNOWN
+                    await services.runs.handle_orphan_run(run_id, user_id)
+                    orphan_marked = True
+
+        # If we just marked an orphan as EXECUTION_UNKNOWN, return that
+        if orphan_marked:
+            if event_id is not None:
+                try:
+                    await services.inbox.mark_error(event_id, workflow_run_id, "EXECUTION_UNKNOWN")
+                except FencedExecutionError:
+                    pass
+            return RunStatus.FAILED.value
+
+        # Actually execute the turn
         if event["event_type"] in ("prompt", "followup_due", "cron", "webhook"):
             run = await services.runs.start_prompt(
-                event["user_id"],
+                user_id,
                 request,
                 request_hash,
             )
         elif event["event_type"] == "resume":
             run = await services.approvals.start_resume(
-                event["user_id"],
+                user_id,
                 request,
                 request_hash,
             )
@@ -164,27 +204,25 @@ async def execute_turn(event: dict) -> str:
         else:
             # Stream until we see a terminal event
             try:
-                async for _ in services.runs.stream(run, event["user_id"]):
+                async for _ in services.runs.stream(run, user_id):
                     # Check for cancellation while streaming
                     activity.heartbeat()
             except CancelledError:
                 # Handle cancellation
-                if event_id:
+                if event_id is not None:
                     try:
                         await services.inbox.mark_cancelled(event_id, workflow_run_id)
                     except FencedExecutionError:
                         pass
                 # Cancel the run if possible
                 try:
-                    await services.approvals.cancel(
-                        event["user_id"], run.thread_id, run.id
-                    )
+                    await services.approvals.cancel(user_id, run.thread_id, run.id)
                 except Exception:
                     pass
                 raise
 
             # Reload the run for final status
-            final_run = await services.runs.get_run(run.id)
+            final_run = await services.runs.store.get_run(run.id)
             final_status = final_run.status.value if final_run else RunStatus.FAILED.value
 
         # Update inbox to terminal state
@@ -194,10 +232,13 @@ async def execute_turn(event: dict) -> str:
                     await services.inbox.mark_done(event_id, workflow_run_id)
                 elif final_status == RunStatus.CANCELLED.value:
                     await services.inbox.mark_cancelled(event_id, workflow_run_id)
+                elif final_status == RunStatus.INTERRUPTED.value:
+                    # INTERRUPTED is a successfully completed inbox event
+                    await services.inbox.mark_done(event_id, workflow_run_id)
                 else:
                     # Get error code from final run if possible
                     error_code = "UNKNOWN"
-                    final_run_for_error = await services.runs.get_run(run.id)
+                    final_run_for_error = await services.runs.store.get_run(run.id)
                     if final_run_for_error and final_run_for_error.error_code:
                         error_code = final_run_for_error.error_code
                     await services.inbox.mark_error(event_id, workflow_run_id, error_code)
@@ -207,8 +248,16 @@ async def execute_turn(event: dict) -> str:
 
         return final_status
 
+    except FencedExecutionError:
+        # Fenced - another worker took over, don't do any further writes
+        raise ApplicationError(
+            "Execution fenced - another worker took over",
+            type="FENCED",
+            non_retryable=True,
+        )
+
     except HarnessError as e:
-        # HarnessError is non-retryable
+        # HarnessError is non-retryable - mark inbox error only if we own it
         if event_id is not None:
             try:
                 await services.inbox.mark_error(event_id, workflow_run_id, e.code)
@@ -219,13 +268,7 @@ async def execute_turn(event: dict) -> str:
             type=e.code,
             non_retryable=True,
         )
-    except FencedExecutionError:
-        # Fenced - another worker took over
-        raise ApplicationError(
-            "Execution fenced - another worker took over",
-            type="FENCED",
-            non_retryable=True,
-        )
+
     except CancelledError:
         # Handle cancellation at activity level
         if event_id is not None:
@@ -234,12 +277,12 @@ async def execute_turn(event: dict) -> str:
             except FencedExecutionError:
                 pass
         raise
+
     except Exception:
-        # Unexpected infrastructure errors are retryable
-        # But don't leak secrets in the error message
-        if event_id is not None:
-            try:
-                await services.inbox.mark_error(event_id, workflow_run_id, "INTERNAL_ERROR")
-            except FencedExecutionError:
-                pass
+        # Unexpected infrastructure exceptions are retryable
+        # Do NOT mark inbox terminal first - let the retry happen
         raise
+
+    finally:
+        # Always clear fencing context when done
+        clear_fencing_context()

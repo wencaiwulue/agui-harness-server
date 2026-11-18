@@ -12,7 +12,9 @@ async def lifespan(app: FastAPI):
         await app.state.runs.store.migrate()
 
     if app.state.recovery:
-        await app.state.recovery.reconcile()
+        # Skip reconcile in always-on mode (Temporal handles recovery)
+        if not app.state.settings.always_on_enabled:
+            await app.state.recovery.reconcile()
         await app.state.recovery.start_background_tasks()
 
     yield
