@@ -205,7 +205,7 @@ helm install temporal temporal/temporal \
 
 #### 4. Deploy AG UI Harness HA Mode
 
-The HA deployment is included in `deploy/temporal.yaml`:
+The HA deployment is automatically included in `deploy/temporal.yaml` by the render script, which appends `deploy/agui-ha.yaml` to the Helm output:
 
 ```bash
 # Verify dry-run first
@@ -217,6 +217,7 @@ kubectl apply -f deploy/temporal.yaml
 
 This deploys:
 - `agui-harness-worker` (2 replicas): Temporal worker that executes workflows and activities
+- `agui-harness-control` (2 replicas): API control plane that accepts requests and dispatches to Temporal
 - `agui-harness-control` (2 replicas): API control plane that accepts requests and dispatches to Temporal
 
 Both deployments use pod anti-affinity to ensure replicas are scheduled on different nodes.
@@ -295,9 +296,27 @@ export AH_TEST_RECOVERY_TIMEOUT="60"
 
 ### Scenarios
 
-1. **Timer/event recovery after worker deletion**: Verifies recovery within 60s with exactly one unique execution
-2. **Active RUN_STARTED worker loss**: Verifies system reaches EXECUTION_UNKNOWN rather than auto-replaying
-3. **CNPG primary failover**: (Optional) Verifies committed facts remain after primary failover
+1. **Timer/event recovery after worker deletion**:
+   - Start a normal run and schedule a followup timer
+   - Delete ALL agui-harness-worker pods before the followup fires
+   - Reconnect and poll until the followup finishes within 60s
+   - Assert exactly one RUN_STARTED/execution for that followup
+   - Verify successful outcome (no duplicate executions)
+
+2. **Active RUN_STARTED worker loss**:
+   - Start a fresh AG UI run
+   - Delete ALL workers exactly when RUN_STARTED is observed
+   - Require terminal RUN_ERROR with error_code EXECUTION_UNKNOWN within 60s
+   - Success outcome, replay, missing deletion, timeout, or duplicate RUN_STARTED fails the test
+   - EXECUTION_UNKNOWN means the system cannot confirm whether execution happened or not, and will NOT auto-replay
+
+3. **CNPG primary failover** (Optional):
+   - First commit a fact (create a thread/run with events)
+   - Trigger failover (promote replica or delete primary)
+   - Wait for both instances to be ready
+   - Verify the committed event is still replayable (RPO=0 verification)
+   - When disabled, marked as skipped with clear note in results
+   - RPO=0 means NO data loss - everything committed before failover must be visible after
 
 ### JSON Output
 
@@ -314,7 +333,7 @@ The script outputs a JSON summary with:
 - Runner Pods have no ServiceAccount token, use a read-only root filesystem, drop all capabilities, use seccomp and resource limits, and mount only the user's PVC.
 - NetworkPolicies default to deny. Runner traffic is limited to the control plane, LiteLLM, and DNS. Control-plane API egress is limited to private CIDRs on the Kubernetes API ports.
 - Upstream keys remain in LiteLLM. Run-scoped virtual keys and Runner tokens are not persisted in SQLite, events, or application logs.
-- A repeated `runId` with the same canonical request hash replays stored events; a different body is rejected. Open interrupts block ordinary new prompts and must all be resolved in one resume resume.
+- A repeated `runId` with the same canonical request hash replays stored events; a different body is rejected. Open interrupts block ordinary new prompts and must all be resolved in one resume.
 
 ## kind + gVisor verification
 

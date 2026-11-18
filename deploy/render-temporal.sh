@@ -13,17 +13,19 @@ CHART_VERSION="0.41.0"
 CHART_REPO="https://go.temporal.io/helm-charts"
 VALUES_FILE="${SCRIPT_DIR}/temporal-values.yaml"
 OUTPUT_FILE="${SCRIPT_DIR}/temporal.yaml"
+AGUI_HA_FILE="${SCRIPT_DIR}/agui-ha.yaml"
 
 echo "=== Rendering Temporal Helm chart ==="
 echo "Chart version: ${CHART_VERSION}"
 echo "Values file: ${VALUES_FILE}"
+echo "AG UI HA overlay: ${AGUI_HA_FILE}"
 echo "Output: ${OUTPUT_FILE}"
 echo ""
 
 # Add Temporal Helm repo if not present
 if ! helm repo list 2>/dev/null | grep -q "^temporal "; then
-    echo "Adding Temporal Helm repository..."
-    helm repo add temporal "${CHART_REPO}"
+  echo "Adding Temporal Helm repository..."
+  helm repo add temporal "${CHART_REPO}"
 fi
 
 # Update repo
@@ -37,13 +39,12 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 # Render the chart
 echo "Rendering chart..."
 helm template temporal temporal/temporal \
-    --version "${CHART_VERSION}" \
-    --values "${VALUES_FILE}" \
-    --namespace default \
-    --output-dir "${TMP_DIR}"
+  --version "${CHART_VERSION}" \
+  --values "${VALUES_FILE}" \
+  --namespace default \
+  --output-dir "${TMP_DIR}"
 
 # Combine all manifests into one file
-echo "Combining manifests..."
 cat > "${OUTPUT_FILE}" <<EOF
 # ============================================================
 # Temporal Server Deployment
@@ -67,17 +68,24 @@ cat > "${OUTPUT_FILE}" <<EOF
 EOF
 
 # Find all yaml files and combine them
-find "${TMP_DIR}" -name "*.yaml" -type f | sort | while read -r file; do
-    # Skip empty files
-    if ! grep -q '[^[:space:]]' "${file}"; then
-        continue
-    fi
-    echo "---" >> "${OUTPUT_FILE}"
-    sed 's/^# Source:.*$//' "${file}" >> "${OUTPUT_FILE}"
+for file in $(find "${TMP_DIR}" -name "*.yaml" -type f | sort); do
+  # Skip empty files
+  if ! grep -q '[^[:space:]]' "${file}"; then
+    continue
+  fi
+  echo "---" >> "${OUTPUT_FILE}"
+  # Filter out Source comments without using sed -i
+  sed '/^# Source:.*$/d' "${file}" >> "${OUTPUT_FILE}"
 done
 
-# Clean up any leading/trailing whitespace and extra separators
-sed -i '' '/^[[:space:]]*$/N;/^\n---$/D' "${OUTPUT_FILE}" 2>/dev/null || true
+# Append AG UI HA overlay
+echo "" >> "${OUTPUT_FILE}"
+echo "# ============================================================" >> "${OUTPUT_FILE}"
+echo "# AG UI Harness - HA Overlay" >> "${OUTPUT_FILE}"
+echo "# ============================================================" >> "${OUTPUT_FILE}"
+echo "# Appended from agui-ha.yaml - edit that file instead" >> "${OUTPUT_FILE}"
+echo "# ============================================================" >> "${OUTPUT_FILE}"
+cat "${AGUI_HA_FILE}" >> "${OUTPUT_FILE}"
 
 echo ""
 echo "=== Done! ==="

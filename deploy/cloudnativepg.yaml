@@ -14,7 +14,7 @@
 #
 # TLS and infrastructure encryption assumptions:
 # - CNPG enables TLS by default for client-server communication
-# - PostgreSQL uses certificate auth between primary and replicas
+# - PostgreSQL uses certificate authentication between primary and replicas
 # - Data at rest encryption depends on underlying storage class
 # - Secrets are Kubernetes Secrets with proper RBAC protections
 #
@@ -130,39 +130,32 @@ spec:
           done
 
           # Create Temporal database user if not exists
+          # Uses psql variable from PGPASSWORD environment - never echoes the secret
           echo "Creating Temporal user..."
-          psql -d postgres <<-SQL
-            DO \$\$
+          psql -d postgres -v temporal_password="$PGPASSWORD" <<-'SQL'
+            DO $$
             BEGIN
               IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'temporal') THEN
-                CREATE USER temporal WITH PASSWORD '$(cat /run/secrets/postgres/password)';
+                CREATE USER temporal WITH PASSWORD :'temporal_password';
               END IF;
             END
-            \$\$;
+            $$;
           SQL
 
           # Create Temporal default database if not exists
           echo "Creating Temporal default database..."
-          psql -d postgres <<-SQL
+          psql -d postgres <<-'SQL'
             SELECT 'CREATE DATABASE temporal'
-            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal')\\gexec
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal')\gexec
             GRANT ALL PRIVILEGES ON DATABASE temporal TO temporal;
           SQL
 
           # Create Temporal visibility database if not exists
           echo "Creating Temporal visibility database..."
-          psql -d postgres <<-SQL
+          psql -d postgres <<-'SQL'
             SELECT 'CREATE DATABASE temporal_visibility'
-            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal_visibility')\\gexec
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal_visibility')\gexec
             GRANT ALL PRIVILEGES ON DATABASE temporal_visibility TO temporal;
           SQL
 
           echo "Bootstrap complete!"
-        volumeMounts:
-        - name: postgres-secret
-          mountPath: /run/secrets/postgres
-          readOnly: true
-      volumes:
-      - name: postgres-secret
-        secret:
-          secretName: agui-postgres-credentials

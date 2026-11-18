@@ -22,6 +22,8 @@ class RunStatus(str, Enum):
     INTERRUPTED = "interrupted"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    EXECUTION_UNKNOWN = "execution_unknown"
+    EXECUTION_LOST = "execution_lost"
 
 
 class InterruptStatus(str, Enum):
