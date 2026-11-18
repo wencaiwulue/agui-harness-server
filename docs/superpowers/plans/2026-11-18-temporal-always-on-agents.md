@@ -142,6 +142,7 @@ Create `src/agui_harness/store/postgres.py`:
 from sqlalchemy import text
 from agui_harness.store.sqlite import SQLiteStore
 from agui_harness.store.models import Base
+from agui_harness.store.inbox_models import InboxEventRow
 
 
 class PostgresStore(SQLiteStore):
@@ -866,7 +867,7 @@ from fastapi.testclient import TestClient
 
 
 def test_webhook_accepts_once_and_rejects_duplicates(client, inbox_store):
-    body = {"source_event_id": "github-1", "prompt": "review the change"}
+    body = {"source_event_id": "github-1", "thread_id": "t1", "request_hash": "h1", "prompt": "review the change"}
     headers = {"Authorization": "Bearer test-token"}
     first = client.post("/v1/webhooks/github", json=body, headers=headers)
     second = client.post("/v1/webhooks/github", json=body, headers=headers)
@@ -1459,6 +1460,37 @@ spec:
         - {name: AH_TEMPORAL_HOST, value: temporal-frontend:7233}
         - {name: AH_TEMPORAL_NAMESPACE, value: default}
         - {name: AH_TEMPORAL_TASK_QUEUE, value: agui-harness}
+```
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agui-harness-control}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: agui-harness-control}}
+  template:
+    metadata: {labels: {app: agui-harness-control}}
+    spec:
+      serviceAccountName: agui-harness-control
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector: {app: agui-harness-control}
+              topologyKey: kubernetes.io/hostname
+      containers:
+      - name: control
+        image: agui-harness-control:local
+        env:
+        - {name: AH_DATABASE_URL, value: "postgresql+psycopg://agui@agui-postgres:5432/agui_harness"}
+        - {name: AH_LITELLM_MASTER_KEY, value: "mock-master"}
+        - {name: AH_LITELLM_BASE_URL, value: "http://litellm:4000"}
+        - {name: AH_TEMPORAL_HOST, value: temporal-frontend:7233}
+        - {name: AH_TEMPORAL_NAMESPACE, value: default}
+        - {name: AH_TEMPORAL_TASK_QUEUE, value: agui-harness}
+        - {name: AH_ALWAYS_ON_ENABLED, value: "true"}
 ```
 
 Create `deploy/cloudnativepg.yaml`:
