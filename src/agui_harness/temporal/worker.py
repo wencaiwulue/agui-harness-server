@@ -244,6 +244,8 @@ async def main(
         summary_client=LiteLLMSummaryClient(
             base_url=settings.litellm_base_url,
             api_key=settings.litellm_master_key,
+            completion_model=settings.memory_model,
+            embedding_model=settings.embedding_model,
         ),
         memory_model=settings.memory_model,
     )

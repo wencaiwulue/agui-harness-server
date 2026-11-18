@@ -281,22 +281,24 @@ def test_discovery_interval_default():
 
 @pytest.mark.asyncio
 async def test_main_correctly_wires_memory_service():
-    """main constructs MemoryService with configured settings."""
+    """main constructs MemoryService with configured settings including non-default models."""
     from agui_harness.temporal.worker import main
     from agui_harness.config import Settings
 
+    # Use non-default model names to verify they're passed through
     settings = Settings(
         always_on_enabled=True,
         database_url="postgresql+psycopg://user:pass@localhost/db",
         litellm_base_url="http://litellm:4000",
         litellm_master_key="test-key",
-        embedding_model="text-embedding-v4",
+        embedding_model="text-embedding-v4-custom",
         embedding_dimensions=1024,
-        memory_model="claude-default",
+        memory_model="claude-3-opus-custom",
     )
 
-    # Track MemoryService constructor calls
+    # Track both MemoryService and LiteLLMSummaryClient constructor calls
     memory_service_calls = []
+    litellm_client_calls = []
 
     def mock_memory_service(*args, **kwargs):
         memory_service_calls.append((args, kwargs))
@@ -306,9 +308,14 @@ async def test_main_correctly_wires_memory_service():
         instance.engine = MagicMock()
         return instance
 
+    def mock_litellm_client(*args, **kwargs):
+        litellm_client_calls.append((args, kwargs))
+        return MagicMock()
+
     # Patch everything to avoid real connections
     with patch("agui_harness.temporal.worker.build_services") as mock_build, \
          patch("agui_harness.temporal.worker.MemoryService", side_effect=mock_memory_service), \
+         patch("agui_harness.temporal.worker.LiteLLMSummaryClient", side_effect=mock_litellm_client), \
          patch("agui_harness.temporal.worker.configure_services") as mock_configure, \
          patch("agui_harness.temporal.worker.configure_curation_service") as mock_configure_curation, \
          patch("agui_harness.temporal.worker.Client") as mock_client_class, \
@@ -339,6 +346,14 @@ async def test_main_correctly_wires_memory_service():
         except asyncio.CancelledError:
             pass
 
+        # Verify LiteLLMSummaryClient was constructed with correct settings
+        assert len(litellm_client_calls) == 1
+        litellm_kwargs = litellm_client_calls[0][1]
+        assert litellm_kwargs["base_url"] == settings.litellm_base_url
+        assert litellm_kwargs["api_key"] == settings.litellm_master_key
+        assert litellm_kwargs["completion_model"] == settings.memory_model
+        assert litellm_kwargs["embedding_model"] == settings.embedding_model
+
         # Verify MemoryService was constructed with correct settings
         assert len(memory_service_calls) == 1
         call_kwargs = memory_service_calls[0][1]
@@ -346,6 +361,8 @@ async def test_main_correctly_wires_memory_service():
         assert call_kwargs["embedding_model"] == settings.embedding_model
         assert call_kwargs["dimensions"] == settings.embedding_dimensions
         assert call_kwargs["memory_model"] == settings.memory_model
+        # Verify the summary_client is the mock we created
+        assert call_kwargs["summary_client"] is not None
 
         # Verify store migration was called
         assert mock_runs.store.migrate.called
@@ -404,3 +421,66 @@ async def test_discover_user_ids_with_real_sqlite():
     assert set(user_ids) == {"alice", "bob", "charlie"}
 
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_discovery_loop_continues_after_failure():
+    """Discovery loop continues running after a discovery failure."""
+    from agui_harness.temporal.worker import _discovery_loop
+
+    # Track how many times _discover_user_ids is called
+    discover_call_count = [0]
+    discovery_failed = [False]
+
+    async def mock_discover_user_ids(session):
+        discover_call_count[0] += 1
+        if discover_call_count[0] == 1:
+            # First call fails
+            discovery_failed[0] = True
+            raise RuntimeError("DB transient failure")
+        # Subsequent calls succeed
+        return ["alice"]
+
+    # Mock engine and session
+    mock_engine = MagicMock()
+    mock_session = AsyncMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=None)
+
+    # Mock Temporal client to track ensure_daily_curation calls
+    mock_client = MagicMock()
+    ensure_called = [False]
+
+    async def mock_ensure(client, user_id, queue):
+        ensure_called[0] = True
+
+    # Patch our mock functions
+    with patch("agui_harness.temporal.worker.AsyncSession", return_value=mock_session), \
+         patch("agui_harness.temporal.worker._discover_user_ids", side_effect=mock_discover_user_ids), \
+         patch("agui_harness.temporal.worker.ensure_daily_curation", side_effect=mock_ensure):
+
+        # Event that gets set when ensure_daily_curation is called
+        stop_event = asyncio.Event()
+
+        # Patch asyncio.wait_for to stop after ensure is called
+        original_wait_for = asyncio.wait_for
+
+        async def mock_wait_for(fut, timeout):
+            if ensure_called[0]:
+                stop_event.set()
+            raise asyncio.TimeoutError()
+
+        with patch("asyncio.wait_for", side_effect=mock_wait_for):
+            # Run discovery loop
+            await _discovery_loop(
+                mock_engine,
+                mock_client,
+                "test-queue",
+                interval_seconds=0.001,
+                stop_event=stop_event,
+            )
+
+    # Verify: failed once, continued, succeeded later
+    assert discovery_failed[0]  # First call failed
+    assert discover_call_count[0] >= 2  # At least two discovery attempts
+    assert ensure_called[0]  # ensure_daily_curation eventually called
