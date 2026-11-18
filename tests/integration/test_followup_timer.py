@@ -122,6 +122,85 @@ async def test_followup_timer_does_not_block_later_events():
 
 
 @pytest.mark.asyncio
+async def test_followup_timer_with_time_advance():
+    """Test real Temporal time-skipping: followup doesn't execute before run_at, executes after time advance."""
+    from types import SimpleNamespace
+    from agui_harness.temporal.services import configure_services
+
+    # Track the sequence of processed events
+    processed_events: list[str] = []
+
+    class FakeRunService:
+        async def start_prompt(self, user_id, request, request_hash):
+            processed_events.append(request_hash)
+            return SimpleNamespace(status=RunStatus.SUCCEEDED)
+
+    configure_services(FakeRunService(), SimpleNamespace())
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
+            # 1. Start workflow with no initial event
+            handle = await env.client.start_workflow(
+                AgentThreadWorkflow.run,
+                None,
+                id="alice:t1",
+                task_queue="agui-test"
+            )
+
+            # 2. Submit a follow-up event scheduled for 1 hour in the future
+            future_time = datetime.now(timezone.utc) + timedelta(hours=1)
+            followup_event = {
+                "event_id": "e1",
+                "user_id": "alice",
+                "thread_id": "t1",
+                "run_id": "r1",
+                "event_type": "followup",
+                "run_at": future_time.isoformat().replace("+00:00", "Z"),
+                "payload": {"request": "follow up later", "request_hash": "followup-hash"}
+            }
+            await handle.signal("submit", followup_event)
+
+            # 3. Immediately submit an ordinary prompt event
+            prompt_event = {
+                "event_id": "e2",
+                "user_id": "alice",
+                "thread_id": "t1",
+                "run_id": "r2",
+                "event_type": "prompt",
+                "payload": {"request": "process now", "request_hash": "prompt-hash"}
+            }
+            await handle.signal("submit", prompt_event)
+
+            # 4. Wait for the prompt to process (follow-up should still be waiting)
+            last_status, processed_count = await _wait_for_processed(
+                handle, 1, RunStatus.SUCCEEDED.value
+            )
+
+            assert last_status == RunStatus.SUCCEEDED.value
+            assert processed_count == 1
+            assert processed_events == ["prompt-hash"]
+
+            # 5. Verify follow-up hasn't executed yet (count is still 1)
+            final_count = await handle.query("processed_event_count")
+            assert final_count == 1
+
+            # 6. Advance time past the follow-up deadline
+            await env.sleep(timedelta(hours=2))
+
+            # 7. Wait for follow-up to process
+            last_status, processed_count = await _wait_for_processed(
+                handle, 2, RunStatus.SUCCEEDED.value
+            )
+
+            assert last_status == RunStatus.SUCCEEDED.value
+            assert processed_count == 2
+            assert processed_events == ["prompt-hash", "followup-hash"]
+
+            # Cleanup
+            await handle.cancel()
+
+
+@pytest.mark.asyncio
 async def test_followup_due_event_processing():
     """Test that followup_due events get processed correctly."""
     from types import SimpleNamespace
@@ -249,11 +328,9 @@ def test_api_followup_validation():
 
     # Patch start_or_signal
     with patch("agui_harness.api.followups.start_or_signal", new_callable=AsyncMock):
-        # Missing X-User-ID header - should get 401 from auth, but check if 401 or 404
+        # Missing X-User-ID header
         response = client.post("/v1/threads/t1/followups", json={"run_at": "2026-01-01T00:00:00Z", "prompt": "test"})
-        # If route isn't registered we get 404, otherwise we get 401
-        if response.status_code != 404:
-            assert response.status_code == 401
+        assert response.status_code == 401
 
         # Thread not found
         mock_store.get_thread = AsyncMock(return_value=None)
@@ -262,21 +339,19 @@ def test_api_followup_validation():
             headers={"X-User-ID": "alice"},
             json={"run_at": "2026-01-01T00:00:00Z", "prompt": "test"}
         )
-        if response.status_code != 404:
-            assert response.status_code == 404
+        assert response.status_code == 404
 
         # Restore thread for next test
         mock_store.get_thread = AsyncMock(return_value=mock_thread)
 
-        # Not your thread
+        # Not your thread - should return 404 (not 403) to not leak existence
         mock_thread.user_id = "bob"
         response = client.post(
             "/v1/threads/t1/followups",
             headers={"X-User-ID": "alice"},
             json={"run_at": "2026-01-01T00:00:00Z", "prompt": "test"}
         )
-        if response.status_code != 404:
-            assert response.status_code == 403
+        assert response.status_code == 404
         mock_thread.user_id = "alice"  # Restore
 
         # Missing run_at
@@ -285,8 +360,7 @@ def test_api_followup_validation():
             headers={"X-User-ID": "alice"},
             json={"prompt": "test"}
         )
-        if response.status_code != 404:
-            assert response.status_code == 400
+        assert response.status_code == 400
 
         # Missing prompt
         response = client.post(
@@ -294,8 +368,7 @@ def test_api_followup_validation():
             headers={"X-User-ID": "alice"},
             json={"run_at": "2026-01-01T00:00:00Z"}
         )
-        if response.status_code != 404:
-            assert response.status_code == 400
+        assert response.status_code == 400
 
         # Past run_at
         past_time = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -304,8 +377,7 @@ def test_api_followup_validation():
             headers={"X-User-ID": "alice"},
             json={"run_at": past_time.isoformat().replace("+00:00", "Z"), "prompt": "test"}
         )
-        if response.status_code != 404:
-            assert response.status_code == 400
+        assert response.status_code == 400
 
         # Non-UTC timezone
         response = client.post(
@@ -313,8 +385,7 @@ def test_api_followup_validation():
             headers={"X-User-ID": "alice"},
             json={"run_at": "2026-01-01T00:00:00+01:00", "prompt": "test"}
         )
-        if response.status_code != 404:
-            assert response.status_code == 400
+        assert response.status_code == 400
 
 
 def test_api_followups_disabled_by_default():

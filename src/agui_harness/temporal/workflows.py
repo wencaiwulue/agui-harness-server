@@ -5,6 +5,9 @@ from temporalio.exceptions import ActivityError, CancelledError
 from agui_harness.temporal.activities import execute_turn
 from agui_harness.domain import RunStatus
 
+# Temporal raises asyncio.TimeoutError on wait_condition timeout
+import asyncio
+
 
 def next_followup_time(run_at: str, now: datetime) -> datetime:
     """
@@ -113,18 +116,17 @@ class AgentThreadWorkflow:
                 earliest = min(t for t, _ in self._pending_followups)
                 # Wait for either a signal OR the timer to be due
                 # We use a wait_condition that checks both
-                timeout_reached = False
                 try:
-                    # Calculate the timeout
-                    timeout_seconds = max(0.001, (earliest - workflow.now()).total_seconds())
+                    # Calculate the timeout - Temporal accepts 0 (immediate timeout)
+                    timeout_seconds = max(0, (earliest - workflow.now()).total_seconds())
                     # Wait for new events with that timeout
                     await workflow.wait_condition(
                         lambda: len(self._event_queue) > 0,
                         timeout=timeout_seconds
                     )
-                except RuntimeError:
+                except asyncio.TimeoutError:
                     # Timeout - means the wait timed out (timer might be due now)
-                    timeout_reached = True
+                    pass
 
     @workflow.signal
     def submit(self, event: dict) -> None:
