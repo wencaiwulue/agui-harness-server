@@ -1,6 +1,9 @@
 from datetime import timedelta
 from temporalio import workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError, CancelledError
 from agui_harness.temporal.activities import execute_turn
+from agui_harness.domain import RunStatus
 
 
 @workflow.defn
@@ -9,7 +12,6 @@ class AgentThreadWorkflow:
         self._event_queue: list[dict] = []
         self._last_status: str | None = None
         self._processed_count: int = 0
-        self._processing: bool = False
 
     @workflow.run
     async def run(self, first_event: dict | None = None) -> None:
@@ -23,21 +25,25 @@ class AgentThreadWorkflow:
         while True:
             # Process any queued events
             while self._event_queue:
-                self._processing = True
                 event = self._event_queue.pop(0)
                 try:
                     status = await workflow.execute_activity(
                         execute_turn,
                         event,
                         start_to_close_timeout=timedelta(hours=1),
+                        retry_policy=RetryPolicy(
+                            maximum_attempts=0,  # Unlimited attempts for transient failures
+                            non_retryable_error_types=["InvalidEventType"],
+                        ),
                     )
                     self._last_status = status
-                except Exception:
-                    # Activity execution failed - mark as FAILED
-                    from agui_harness.domain import RunStatus
+                except ActivityError:
+                    # Activity failed (including non-retryable invalid event types)
                     self._last_status = RunStatus.FAILED.value
+                except CancelledError:
+                    # Let cancellation propagate to terminate the workflow
+                    raise
                 self._processed_count += 1
-                self._processing = False
 
             # Wait for more events (or workflow cancellation)
             await workflow.wait_condition(lambda: len(self._event_queue) > 0)
