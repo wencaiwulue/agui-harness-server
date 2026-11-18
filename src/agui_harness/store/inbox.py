@@ -504,6 +504,30 @@ class InboxStore:
                 # If no existing row found (unlikely), re-raise
                 raise
 
+    async def list_pending(self, limit: int = 100) -> list[dict[str, Any]]:
+        """
+        List pending inbox events, ordered by available_at (ascending) then created_at (ascending).
+
+        Args:
+            limit: Maximum number of events to return
+
+        Returns:
+            List of pending event dicts, up to limit
+        """
+        async with AsyncSession(self.store.engine) as session:
+            # Order by available_at (nulls last) then created_at
+            stmt = (
+                select(InboxEventRow)
+                .where(InboxEventRow.status == "pending")
+                .order_by(
+                    InboxEventRow.available_at.nulls_first(),
+                    InboxEventRow.created_at.asc()
+                )
+                .limit(limit)
+            )
+            result = await session.scalars(stmt)
+            return [_extract_row_values(row) for row in result.all()]
+
     async def create_ag_ui_event(
         self,
         user_id: str,
@@ -513,24 +537,24 @@ class InboxStore:
         raw_request: dict[str, Any]
     ) -> Tuple[dict[str, Any], bool]:
         """
-        Create an AG-UI prompt or resume event in the inbox.
+        Create an AG-UI prompt, resume, or cancel event in the inbox.
 
         Args:
             user_id: The user ID from X-User-ID header
             thread_id: The thread ID
-            run_id: The run ID (used as source_event_id)
-            event_type: "prompt" or "resume"
-            raw_request: The raw RunAgentInput dict
+            run_id: The run ID (used as source_event_id for prompt/resume)
+            event_type: "prompt", "resume", or "cancel"
+            raw_request: The raw RunAgentInput dict or cancel request dict
 
         Returns:
             (event_dict, is_duplicate) if idempotent with same request_hash
-            Raises HarnessError 409 if same run_id but different request_hash
+            Raises HarnessError 409 if same source_event_id but different request_hash
             Raises HarnessError 404 if thread not found
             Raises HarnessError 403 if thread belongs to different user
 
         Idempotency:
-            Same run_id + same request_hash: returns duplicate=True
-            Same run_id + different request_hash: raises RUN_ID_CONFLICT 409
+            Same source + source_event_id + same request_hash: returns duplicate=True
+            Same source + source_event_id + different request_hash: raises RUN_ID_CONFLICT 409
         """
         # Validate thread exists and belongs to user
         thread = await self.store.get_thread(thread_id)
@@ -551,6 +575,13 @@ class InboxStore:
         # Build the inbox event
         event_id = uuid.uuid4().hex
 
+        # For cancel events, use deterministic source_event_id "cancel:{run_id}"
+        # so repeated cancels are idempotent
+        if event_type == "cancel":
+            source_event_id = f"cancel:{run_id}"
+        else:
+            source_event_id = run_id
+
         row = InboxEventRow(
             event_id=event_id,
             event_type=event_type,
@@ -558,7 +589,7 @@ class InboxStore:
             thread_id=thread_id,
             run_id=run_id,
             source="agui",
-            source_event_id=run_id,
+            source_event_id=source_event_id,
             request_hash=request_hash,
             payload_json=payload_json,
             status="pending",
@@ -578,7 +609,7 @@ class InboxStore:
                 existing = await session.scalar(
                     select(InboxEventRow).where(
                         InboxEventRow.source == "agui",
-                        InboxEventRow.source_event_id == run_id,
+                        InboxEventRow.source_event_id == source_event_id,
                     )
                 )
                 if existing:
@@ -586,7 +617,91 @@ class InboxStore:
                     if existing.request_hash != request_hash:
                         raise HarnessError(
                             "RUN_ID_CONFLICT",
-                            f"Run ID {run_id} already exists with different request",
+                            f"Source event ID {source_event_id} already exists with different request",
+                            409
+                        )
+                    return _extract_row_values(existing), True
+                # If no existing row found (unlikely), re-raise
+                raise
+
+    async def create_cron_event(
+        self,
+        user_id: str,
+        thread_id: str,
+        source_event_id: str,
+        run_id: str,
+        request_hash: str,
+        raw_request: dict[str, Any]
+    ) -> Tuple[dict[str, Any], bool]:
+        """
+        Create a cron event in the inbox.
+
+        Args:
+            user_id: The user ID
+            thread_id: The thread ID
+            source_event_id: Deterministic source_event_id for idempotency
+            run_id: The run ID for this occurrence
+            request_hash: The request hash
+            raw_request: The raw request dict
+
+        Returns:
+            (event_dict, is_duplicate) if idempotent with same request_hash
+            Raises HarnessError 409 if same source_event_id but different request_hash
+            Raises HarnessError 404 if thread not found
+            Raises HarnessError 403 if thread belongs to different user
+        """
+        # Validate thread exists and belongs to user
+        thread = await self.store.get_thread(thread_id)
+        if thread is None:
+            raise HarnessError("NOT_FOUND", "Thread not found", 404)
+        if thread.user_id != user_id:
+            raise HarnessError("FORBIDDEN", "Not your thread", 403)
+
+        # Build the payload envelope
+        payload_json = _build_payload_envelope(
+            request=raw_request,
+            request_hash=request_hash
+        )
+
+        # Build the inbox event
+        event_id = uuid.uuid4().hex
+
+        row = InboxEventRow(
+            event_id=event_id,
+            event_type="cron",
+            user_id=user_id,
+            thread_id=thread_id,
+            run_id=run_id,
+            source="cron",
+            source_event_id=source_event_id,
+            request_hash=request_hash,
+            payload_json=payload_json,
+            status="pending",
+        )
+
+        async with AsyncSession(self.store.engine) as session:
+            try:
+                async with session.begin():
+                    session.add(row)
+                    await session.flush()
+                    await session.refresh(row)
+                    result = _extract_row_values(row)
+                return result, False
+            except IntegrityError:
+                await session.rollback()
+                # Find the existing row
+                existing = await session.scalar(
+                    select(InboxEventRow).where(
+                        InboxEventRow.source == "cron",
+                        InboxEventRow.source_event_id == source_event_id,
+                    )
+                )
+                if existing:
+                    # Check for hash conflict
+                    if existing.request_hash != request_hash:
+                        raise HarnessError(
+                            "RUN_ID_CONFLICT",
+                            f"Cron occurrence {source_event_id} already exists with different request",
                             409
                         )
                     return _extract_row_values(existing), True

@@ -3,8 +3,9 @@ from temporalio import workflow
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from agui_harness.temporal.workflows import AgentThreadWorkflow
-from agui_harness.temporal.client import thread_workflow_id
+from agui_harness.temporal.client import thread_workflow_id, start_or_signal
 from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
+from agui_harness.temporal.activities import publish_cron_event, dispatch_cron_event
 
 with workflow.unsafe.imports_passed_through():
     from croniter import croniter
@@ -111,8 +112,9 @@ class CronWorkflow:
     """
     Cron workflow that signals an AgentThreadWorkflow on a schedule.
 
-    This workflow runs indefinitely until canceled. It calculates the next cron
-    time, sleeps until then, then submits a signal to the target thread workflow.
+    Each occurrence is first committed to the inbox with deterministic source + source_event_id,
+    then dispatched via the Temporal dispatch path. Duplicate occurrence publication does not
+    dispatch again. If no inbox is configured, falls back to direct signal for legacy behavior.
     """
 
     @workflow.run
@@ -140,8 +142,9 @@ class CronWorkflow:
         workspace = schedule_event.get("workspace", "default")
         model = schedule_event.get("model")
 
-        # Get the target workflow handle
+        # Get the target workflow handle (for legacy fallback)
         target_workflow_id = thread_workflow_id(user_id, thread_id)
+        target_handle = workflow.get_external_workflow_handle(target_workflow_id)
 
         while True:
             # Calculate next occurrence using workflow time (deterministic)
@@ -177,7 +180,7 @@ class CronWorkflow:
                 "request_hash": request_hash
             }
 
-            # Create the cron event to submit
+            # Create the cron event to publish
             cron_event = {
                 "event_id": event_id,
                 "source_event_id": event_id,
@@ -187,8 +190,40 @@ class CronWorkflow:
                 "run_id": run_id,
                 "source": "cron",
                 "payload": payload_envelope,
+                "request_hash": request_hash,
             }
 
-            # Signal the target workflow
-            target_handle = workflow.get_external_workflow_handle(target_workflow_id)
-            await target_handle.signal("submit", cron_event)
+            # First commit to inbox via activity - ensures idempotency
+            publish_result = await workflow.execute_activity(
+                publish_cron_event,
+                cron_event,
+                start_to_close_timeout=timedelta(seconds=30),
+            )
+
+            # Only process if it wasn't a duplicate
+            if not publish_result.get("duplicate", False):
+                inbox_event = publish_result.get("inbox_event")
+                if inbox_event is not None:
+                    # Production path: dispatch via activity using the inbox path
+                    await workflow.execute_activity(
+                        dispatch_cron_event,
+                        inbox_event,
+                        start_to_close_timeout=timedelta(seconds=30),
+                    )
+                    workflow.logger.info("Cron occurrence %s dispatched via inbox", event_id)
+                else:
+                    # Legacy fallback: direct signal when no inbox configured
+                    signal_event = {
+                        "event_id": publish_result["event_id"],
+                        "source_event_id": event_id,
+                        "event_type": "cron",
+                        "user_id": user_id,
+                        "thread_id": thread_id,
+                        "run_id": run_id,
+                        "source": "cron",
+                        "payload": payload_envelope,
+                    }
+                    await target_handle.signal("submit", signal_event)
+                    workflow.logger.info("Cron occurrence %s dispatched via legacy signal", event_id)
+            else:
+                workflow.logger.info("Cron occurrence %s was duplicate, skipped", event_id)

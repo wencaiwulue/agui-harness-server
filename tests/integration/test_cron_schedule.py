@@ -5,7 +5,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 from agui_harness.temporal.workflows import AgentThreadWorkflow
 from agui_harness.temporal.cron import CronWorkflow, ensure_thread_workflow, cron_workflow_id
-from agui_harness.temporal.activities import execute_turn
+from agui_harness.temporal.activities import execute_turn, publish_cron_event
 from agui_harness.domain import RunStatus
 
 
@@ -37,14 +37,14 @@ async def test_cron_workflow_signals_thread():
             processed_events.append(request_hash)
             return SimpleNamespace(status=RunStatus.SUCCEEDED)
 
-    configure_services(FakeRunService(), SimpleNamespace())
+    configure_services(FakeRunService(), SimpleNamespace(), None)
 
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(
             env.client,
             task_queue="agui-test",
             workflows=[AgentThreadWorkflow, CronWorkflow],
-            activities=[execute_turn]
+            activities=[execute_turn, publish_cron_event]
         ):
             # 1. Start the thread workflow first
             thread_handle = await env.client.start_workflow(
@@ -110,7 +110,7 @@ async def test_cron_workflow_runs_under_default_sandbox():
             processed_events.append(request_hash)
             return SimpleNamespace(status=RunStatus.SUCCEEDED)
 
-    configure_services(FakeRunService(), SimpleNamespace())
+    configure_services(FakeRunService(), SimpleNamespace(), None)
 
     async with await WorkflowEnvironment.start_time_skipping() as env:
         # IMPORTANT: This worker uses the DEFAULT sandbox (sandboxed=True for workflows)
@@ -119,7 +119,7 @@ async def test_cron_workflow_runs_under_default_sandbox():
             env.client,
             task_queue="agui-test-sandboxed",
             workflows=[AgentThreadWorkflow, CronWorkflow],
-            activities=[execute_turn]
+            activities=[execute_turn, publish_cron_event]
         ):
             # Start thread workflow
             thread_handle = await env.client.start_workflow(

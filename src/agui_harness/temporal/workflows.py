@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, CancelledError
+from temporalio.workflow import ActivityHandle
 from agui_harness.temporal.activities import execute_turn
 from agui_harness.domain import RunStatus
 
@@ -51,6 +52,10 @@ class AgentThreadWorkflow:
         self._processed_count: int = 0
         # Track pending followups: list of (target_time, original_event)
         self._pending_followups: list[tuple[datetime, dict]] = []
+        # Track the currently running activity handle for active cancellation
+        self._current_activity_handle: ActivityHandle | None = None
+        # Track whether a cancel is pending (from a cancel event)
+        self._cancel_pending: bool = False
 
     @workflow.run
     async def run(self, first_event: dict | None = None) -> None:
@@ -58,6 +63,7 @@ class AgentThreadWorkflow:
 
         Workflow stays alive indefinitely, processing events one at a time.
         Follow-up timers don't block later events from processing.
+        Cancel events trigger active cancellation of the current activity.
         """
         if first_event is not None:
             self._event_queue.append(first_event)
@@ -82,15 +88,24 @@ class AgentThreadWorkflow:
             while self._event_queue:
                 event = self._event_queue.pop(0)
 
+                # If this is a cancel event, trigger active cancellation first
+                if event["event_type"] == "cancel":
+                    if self._current_activity_handle is not None:
+                        # Cancel the currently running activity
+                        await self._current_activity_handle.cancel()
+                        # Set flag so the activity cancellation is not confused with workflow cancellation
+                        self._cancel_pending = True
+
                 # Handle followup scheduling specially
                 if event["event_type"] == "followup":
                     target = next_followup_time(event["run_at"], workflow.now())
                     self._pending_followups.append((target, event))
                     continue
 
-                # Process normal events
+                # Process normal events - including cancel events
                 try:
-                    status = await workflow.execute_activity(
+                    # Start activity with a handle so we can cancel it
+                    self._current_activity_handle = workflow.start_activity(
                         execute_turn,
                         event,
                         start_to_close_timeout=timedelta(hours=1),
@@ -115,38 +130,55 @@ class AgentThreadWorkflow:
                             ],
                         ),
                     )
+
+                    # Wait for the activity to complete
+                    status = await self._current_activity_handle
                     self._last_status = status
+                    self._cancel_pending = False
                 except ActivityError:
                     self._last_status = RunStatus.FAILED.value
+                    self._cancel_pending = False
                 except CancelledError:
-                    raise
+                    if self._cancel_pending:
+                        # This was from a cancel event - continue processing, don't terminate workflow
+                        self._last_status = RunStatus.CANCELLED.value
+                        self._cancel_pending = False
+                    else:
+                        # Workflow itself was canceled (for cleanup/testing)
+                        raise
+                finally:
+                    self._current_activity_handle = None
                 self._processed_count += 1
 
-            # Wait for something to happen - always use wait_condition
-            # because it will wake up immediately when a signal arrives
-            if not self._pending_followups:
-                # No timers - just wait for a signal indefinitely
-                await workflow.wait_condition(lambda: len(self._event_queue) > 0)
-            else:
-                # Find the earliest timer
+            # Wait for something to happen
+            # Calculate the timeout based on earliest followup
+            timeout = None
+            if self._pending_followups:
                 earliest = min(t for t, _ in self._pending_followups)
-                # Wait for either a signal OR the timer to be due
-                # We use a wait_condition that checks both
+                timeout_seconds = max(0, (earliest - workflow.now()).total_seconds())
+                timeout = timedelta(seconds=timeout_seconds)
+
+            # Wait for signal or timeout
+            if timeout is not None:
                 try:
-                    # Calculate the timeout - Temporal accepts 0 (immediate timeout)
-                    timeout_seconds = max(0, (earliest - workflow.now()).total_seconds())
-                    # Wait for new events with that timeout
                     await workflow.wait_condition(
                         lambda: len(self._event_queue) > 0,
-                        timeout=timeout_seconds
+                        timeout=timeout
                     )
                 except asyncio.TimeoutError:
-                    # Timeout - means the wait timed out (timer might be due now)
+                    # Timeout is expected
                     pass
+            else:
+                await workflow.wait_condition(
+                    lambda: len(self._event_queue) > 0
+                )
 
     @workflow.signal
     def submit(self, event: dict) -> None:
-        """Submit a new event to the workflow queue."""
+        """Submit a new event to the workflow queue.
+
+        Cancel events trigger active cancellation of the current activity.
+        """
         self._event_queue.append(event)
 
     @workflow.query

@@ -38,6 +38,7 @@ from agui_harness.memory.client import LiteLLMSummaryClient
 from agui_harness.store.models import ThreadRow
 from agui_harness.store.memory_models import MemoryDocumentRow
 from agui_harness.store.inbox import InboxStore
+from agui_harness.temporal.recovery import InboxRecoveryService
 
 # Logger with no sensitive information
 logger = logging.getLogger(__name__)
@@ -57,9 +58,10 @@ def registered_workflows() -> list[Any]:
 def registered_activities() -> list[Any]:
     """Return the exact set of registered activity functions.
 
-    Returns exactly: execute_turn, curate_user_memory
+    Returns exactly: execute_turn, curate_user_memory, publish_cron_event, dispatch_cron_event
     """
-    return [execute_turn, curate_user_memory]
+    from agui_harness.temporal.activities import publish_cron_event, dispatch_cron_event
+    return [execute_turn, curate_user_memory, publish_cron_event, dispatch_cron_event]
 
 
 def _memory_curation_workflow_id(user_id: str) -> str:
@@ -257,15 +259,15 @@ async def main(
     # Migrate memory tables
     await memory_service.migrate()
 
-    # Configure services for Temporal activities
-    configure_services(runs, approvals, inbox)
-    configure_curation_service(memory_service)
-
-    # Connect to Temporal
+    # Connect to Temporal first so client is available for configure_services
     client = await Client.connect(
         settings.temporal_host,
         namespace=settings.temporal_namespace,
     )
+
+    # Configure services for Temporal activities (including client for dispatch)
+    configure_services(runs, approvals, inbox, client, settings.temporal_task_queue)
+    configure_curation_service(memory_service)
 
     # Setup stop event if not provided
     if stop_event is None:
@@ -281,6 +283,16 @@ async def main(
         )
     )
 
+    # Create and start inbox recovery service
+    recovery_service = InboxRecoveryService(
+        inbox_store=inbox,
+        temporal_client=client,
+        task_queue=settings.temporal_task_queue,
+        loop_interval_seconds=30.0,
+        batch_limit=100,
+    )
+    await recovery_service.start()
+
     # Create and run worker
     worker = Worker(
         client,
@@ -295,6 +307,12 @@ async def main(
     finally:
         # Signal discovery loop to stop
         stop_event.set()
+
+        # Stop recovery service
+        try:
+            await recovery_service.stop()
+        except Exception as e:
+            logger.warning("Failed to stop recovery service: %s", type(e).__name__)
 
         # Wait for discovery loop to finish
         try:

@@ -32,17 +32,19 @@ def test_registered_workflows_returns_exact_set():
 
 
 def test_registered_activities_returns_exact_set():
-    """registered_activities returns execute_turn and curate_user_memory only."""
+    """registered_activities returns execute_turn, curate_user_memory, publish_cron_event, and dispatch_cron_event."""
     from agui_harness.temporal.worker import registered_activities
-    from agui_harness.temporal.activities import execute_turn
+    from agui_harness.temporal.activities import execute_turn, publish_cron_event, dispatch_cron_event
     from agui_harness.memory.curation import curate_user_memory
 
     activities = registered_activities()
     activity_set = set(activities)
 
-    assert len(activities) == 2
+    assert len(activities) == 4
     assert execute_turn in activity_set
     assert curate_user_memory in activity_set
+    assert publish_cron_event in activity_set
+    assert dispatch_cron_event in activity_set
 
 
 def test_memory_curation_workflow_id_format():

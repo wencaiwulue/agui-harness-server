@@ -281,42 +281,41 @@ async def cancel_run(thread_id: str, run_id: str, request: Request):
     # Check if always-on mode is enabled
     settings = getattr(request.app.state.settings, "always_on_enabled", False) if hasattr(request.app.state, "settings") else False
 
-    if settings:
-        # In always-on mode, create cancel inbox event and dispatch
-        try:
-            # First check if we have an inbox - if not, just call cancel directly
-            if hasattr(request.app.state, "inbox"):
-                # Create a cancel inbox event
-                from agui_harness.temporal.client import dispatch_inbox_event
-                from agui_harness.temporal.workflows import AgentThreadWorkflow
+    if settings and hasattr(request.app.state, "inbox") and hasattr(request.app.state, "temporal_client"):
+        # Always-on mode: use inbox event with deterministic source_event_id
+        from agui_harness.temporal.client import dispatch_inbox_event
+        from agui_harness.temporal.workflows import AgentThreadWorkflow
 
-                # Create raw cancel request
-                cancel_raw = {
-                    "threadId": thread_id,
-                    "runId": run_id
-                }
+        # Create raw cancel request
+        cancel_raw = {
+            "threadId": thread_id,
+            "runId": run_id
+        }
 
-                inbox_event, duplicate = await request.app.state.inbox.create_ag_ui_event(
-                    user_id=user_id,
-                    thread_id=thread_id,
-                    run_id=run_id,
-                    event_type="cancel",
-                    raw_request=cancel_raw
-                )
+        # Create cancel inbox event (idempotent via deterministic source_event_id)
+        inbox_event, duplicate = await request.app.state.inbox.create_ag_ui_event(
+            user_id=user_id,
+            thread_id=thread_id,
+            run_id=run_id,
+            event_type="cancel",
+            raw_request=cancel_raw
+        )
 
-                if not duplicate:
-                    await dispatch_inbox_event(
-                        request.app.state.temporal_client,
-                        AgentThreadWorkflow,
-                        inbox_event,
-                        request.app.state.inbox,
-                        request.app.state.settings.temporal_task_queue
-                    )
-        except Exception:
-            # If inbox dispatch fails, fall through to direct cancel
-            pass
+        if not duplicate:
+            # Dispatch only if not duplicate
+            await dispatch_inbox_event(
+                request.app.state.temporal_client,
+                AgentThreadWorkflow,
+                inbox_event,
+                request.app.state.inbox,
+                request.app.state.settings.temporal_task_queue
+            )
 
-    # Cancel only this run (always call for backward compatibility)
+        # Always-on mode returns 202 Accepted
+        from fastapi.responses import JSONResponse
+        return JSONResponse(content={"status": "accepted"}, status_code=202)
+
+    # Legacy mode: Cancel only this run (direct cancel)
     await request.app.state.approvals.cancel(user_id, thread_id, run_id)
     return {"status": "cancelled"}
 

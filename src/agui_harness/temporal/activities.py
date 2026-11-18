@@ -1,5 +1,9 @@
 from temporalio import activity
+from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError, CancelledError
+from typing import Any, Dict
+from datetime import timedelta
+
 from agui_harness.temporal.services import get_services
 from agui_harness.domain import RunStatus
 from agui_harness.store.fencing import set_fencing_context, clear_fencing_context, FencedExecutionError
@@ -326,3 +330,165 @@ async def execute_turn(event: dict) -> str:
     finally:
         # Always clear fencing context when done
         clear_fencing_context()
+
+
+@activity.defn
+async def publish_cron_event(
+    event: Dict[str, Any]
+) -> Dict[str, Any]:
+    """
+    Activity that publishes a cron occurrence by committing it to the inbox.
+
+    Ensures idempotency through source + source_event_id uniqueness. Duplicate
+    publication will return duplicate=True, and the workflow should skip signaling.
+
+    If inbox is not configured (legacy mode), returns duplicate=False to allow
+    the workflow to proceed with signaling directly.
+
+    Args:
+        event: The cron event dict containing:
+            - event_id: Unique deterministic event ID for this occurrence
+            - event_type: "cron"
+            - user_id: Target user ID
+            - thread_id: Target thread ID
+            - run_id: Run ID for this occurrence
+            - source: "cron"
+            - source_event_id: Same as event_id (deterministic)
+            - payload: The payload envelope with request + request_hash
+            - request_hash: The request hash (extracted from payload if missing)
+
+    Returns:
+        Dict with keys:
+            - event_id: The inbox event ID
+            - duplicate: Whether this was a duplicate occurrence
+            - status: The current status of the event
+    """
+    services = get_services()
+
+    # If no inbox configured, return not a duplicate so workflow will signal
+    if services.inbox is None:
+        activity.logger.info(
+            "Inbox not configured, skipping inbox commit for cron occurrence"
+        )
+        return {
+            "event_id": event.get("event_id"),
+            "duplicate": False,
+            "status": "pending",
+        }
+
+    source_event_id = event.get("source_event_id")
+    user_id = event.get("user_id")
+    thread_id = event.get("thread_id")
+    run_id = event.get("run_id")
+    payload = event.get("payload", {})
+
+    # Extract request and hash from payload envelope
+    if isinstance(payload, dict):
+        if "request_hash" in payload:
+            request_hash = payload["request_hash"]
+        else:
+            request_hash = event.get("request_hash", "")
+        raw_request = payload.get("request", payload)
+    else:
+        request_hash = event.get("request_hash", "")
+        raw_request = payload
+
+    # Create the inbox event - uses source + source_event_id uniqueness
+    try:
+        inbox_event, duplicate = await services.inbox.create_cron_event(
+            user_id=user_id,
+            thread_id=thread_id,
+            source_event_id=source_event_id,
+            run_id=run_id,
+            request_hash=request_hash,
+            raw_request=raw_request,
+        )
+    except HarnessError as e:
+        raise ApplicationError(
+            e.message,
+            type=e.code,
+            non_retryable=True
+        )
+    except Exception as e:
+        # Unexpected error - retryable
+        raise ApplicationError(
+            f"Failed to create cron inbox event: {type(e).__name__}",
+            type="InternalError"
+        )
+
+    if duplicate:
+        activity.logger.info(
+            "Cron occurrence %s already published, duplicate",
+            source_event_id
+        )
+    else:
+        activity.logger.info(
+            "Cron occurrence %s committed to inbox",
+            source_event_id
+        )
+
+    return {
+        "event_id": inbox_event["event_id"],
+        "duplicate": duplicate,
+        "status": inbox_event["status"],
+        "inbox_event": inbox_event,
+    }
+
+
+@activity.defn
+async def dispatch_cron_event(inbox_event: Dict[str, Any]) -> None:
+    """
+    Activity that dispatches a committed cron event via Temporal dispatch.
+
+    This uses the same dispatch_inbox_event path as AG-UI/webhooks, ensuring
+    the event is marked as dispatched.
+
+    Args:
+        inbox_event: The inbox event from publish_cron_event
+    """
+    services = get_services()
+
+    # If no inbox or no temporal client, skip dispatch (legacy mode)
+    if services.inbox is None or services.temporal_client is None:
+        activity.logger.info(
+            "Inbox or temporal client not configured, skipping dispatch for cron event %s",
+            inbox_event.get("event_id")
+        )
+        return
+
+    # Dispatch using the same path as AG-UI - import here to avoid circular import
+    try:
+        from agui_harness.temporal.client import dispatch_inbox_event
+        from agui_harness.temporal.workflows import AgentThreadWorkflow
+
+        await dispatch_inbox_event(
+            services.temporal_client,
+            AgentThreadWorkflow,
+            inbox_event,
+            services.inbox,
+            services.temporal_task_queue,
+        )
+        activity.logger.info(
+            "Dispatched cron event %s",
+            inbox_event.get("event_id")
+        )
+    except HarnessError as e:
+        # TEMPORAL_UNAVAILABLE leaves the event as pending for recovery
+        if e.code == "TEMPORAL_UNAVAILABLE":
+            activity.logger.info(
+                "Cron event %s pending dispatch (Temporal unavailable)",
+                inbox_event.get("event_id")
+            )
+            return
+        raise ApplicationError(
+            e.message,
+            type=e.code,
+            non_retryable=True
+        )
+    except Exception as e:
+        # Unexpected error - retryable
+        raise ApplicationError(
+            f"Failed to dispatch cron event: {type(e).__name__}",
+            type="InternalError"
+        )
+
