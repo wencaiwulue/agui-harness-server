@@ -60,9 +60,11 @@ def create_app(runs=None, approvals=None, recovery=None) -> FastAPI:
     from agui_harness.api.routes import router
     app.include_router(router)
 
-    # Include followups router only if always_on is enabled
+    # Include followups and schedules routers only if always_on is enabled
     if settings.always_on_enabled:
         from agui_harness.api.followups import router as followups_router
+        from agui_harness.api.schedules import router as schedules_router
         app.include_router(followups_router)
+        app.include_router(schedules_router)
 
     return app

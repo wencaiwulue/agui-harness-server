@@ -1,0 +1,398 @@
+import asyncio
+import pytest
+from datetime import datetime, timedelta, timezone
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
+from agui_harness.temporal.workflows import AgentThreadWorkflow
+from agui_harness.temporal.cron import CronWorkflow, ensure_thread_workflow, cron_workflow_id
+from agui_harness.temporal.activities import execute_turn
+from agui_harness.domain import RunStatus
+
+
+async def _wait_for_processed(handle, expected_count, expected_status=None):
+    """Helper to poll for workflow state with bounded retries."""
+    last_status = None
+    processed_count = 0
+    for _ in range(50):
+        last_status = await handle.query("last_status")
+        processed_count = await handle.query("processed_event_count")
+        if processed_count >= expected_count:
+            if expected_status is None or last_status == expected_status:
+                break
+        await asyncio.sleep(0.05)
+    return last_status, processed_count
+
+
+@pytest.mark.asyncio
+async def test_cron_workflow_signals_thread():
+    """Test that CronWorkflow signals AgentThreadWorkflow on cron schedule."""
+    from types import SimpleNamespace
+    from agui_harness.temporal.services import configure_services
+
+    # Track processed events
+    processed_events: list[str] = []
+
+    class FakeRunService:
+        async def start_prompt(self, user_id, request, request_hash):
+            processed_events.append(request_hash)
+            return SimpleNamespace(status=RunStatus.SUCCEEDED)
+
+    configure_services(FakeRunService(), SimpleNamespace())
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue="agui-test",
+            workflows=[AgentThreadWorkflow, CronWorkflow],
+            activities=[execute_turn]
+        ):
+            # 1. Start the thread workflow first
+            thread_handle = await env.client.start_workflow(
+                AgentThreadWorkflow.run,
+                None,
+                id="alice:t1",
+                task_queue="agui-test"
+            )
+
+            # 2. Create cron schedule event - use a cron that will trigger soon
+            # We'll use every minute, but the first trigger should be within the time skip
+            schedule_id = "cron:alice:t1:test123:abc456"
+            schedule_event = {
+                "schedule_id": schedule_id,
+                "cron": "* * * * *",  # Every minute
+                "user_id": "alice",
+                "thread_id": "t1",
+                "payload": {
+                    "request": {"messages": [], "runId": "original-id", "threadId": "t1"},
+                }
+            }
+
+            # 3. Start the cron workflow
+            cron_handle = await env.client.start_workflow(
+                CronWorkflow.run,
+                schedule_event,
+                id=cron_workflow_id(schedule_id),
+                task_queue="agui-test"
+            )
+
+            # 4. Advance time past the next minute boundary
+            await env.sleep(timedelta(seconds=90))
+
+            # 5. Wait for at least one event to be processed
+            last_status, processed_count = await _wait_for_processed(
+                thread_handle, 1, RunStatus.SUCCEEDED.value
+            )
+
+            assert processed_count >= 1
+            assert len(processed_events) >= 1
+            # Verify the request_hash is a cron event ID
+            assert processed_events[0].startswith("cron:alice:t1:")
+
+            # Cleanup
+            await cron_handle.cancel()
+            await thread_handle.cancel()
+
+
+@pytest.mark.asyncio
+async def test_ensure_thread_workflow():
+    """Test ensure_thread_workflow starts workflow if not exists, doesn't fail if exists."""
+    from types import SimpleNamespace
+    from agui_harness.temporal.services import configure_services
+
+    configure_services(SimpleNamespace(), SimpleNamespace())
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue="agui-test",
+            workflows=[AgentThreadWorkflow],
+            activities=[]
+        ):
+            # First call should start the workflow
+            await ensure_thread_workflow(env.client, "alice", "t3", "agui-test")
+
+            # Verify workflow exists by getting handle and describing
+            handle = env.client.get_workflow_handle("alice:t3")
+            desc = await handle.describe()
+            from temporalio.client import WorkflowExecutionStatus
+            assert desc.status == WorkflowExecutionStatus.RUNNING
+
+            # Second call should not raise (WorkflowAlreadyStartedError is caught)
+            await ensure_thread_workflow(env.client, "alice", "t3", "agui-test")
+
+            # Cleanup
+            await handle.cancel()
+
+
+def test_api_schedules_disabled_by_default():
+    """Test that schedules API is not available when always_on is disabled."""
+    from unittest.mock import MagicMock, AsyncMock
+    from fastapi.testclient import TestClient
+    from agui_harness.api.app import create_app
+    from agui_harness.config import Settings
+
+    # Create a mock store with a thread
+    mock_store = MagicMock()
+    mock_thread = MagicMock()
+    mock_thread.id = "t1"
+    mock_thread.user_id = "alice"
+    mock_store.get_thread = AsyncMock(return_value=mock_thread)
+
+    # Create mock services
+    mock_runs = MagicMock()
+    mock_runs.store = mock_store
+    mock_runs.settings = Settings(always_on_enabled=False)
+    mock_approvals = MagicMock()
+
+    # Create app with settings that disable always-on
+    app = create_app(runs=mock_runs, approvals=mock_approvals)
+    app.state.temporal_client = MagicMock()
+
+    client = TestClient(app)
+
+    # Schedules endpoints should not exist
+    response = client.post(
+        "/v1/schedules",
+        headers={"X-User-ID": "alice"},
+        json={
+            "thread_id": "t1",
+            "cron": "0 3 * * *",
+            "prompt": "daily reminder"
+        }
+    )
+
+    # Should be 404 or 405 since the route isn't registered
+    assert response.status_code in (404, 405)
+
+    # Delete should also not exist
+    response = client.delete("/v1/schedules/cron:alice:t1:123:456", headers={"X-User-ID": "alice"})
+    assert response.status_code in (404, 405)
+
+
+def test_api_create_schedule_validation():
+    """Test API validation for schedule creation."""
+    from unittest.mock import MagicMock, AsyncMock, patch
+    from fastapi.testclient import TestClient
+    from agui_harness.api.app import create_app
+    from agui_harness.config import Settings
+
+    # Create a mock store with a thread
+    mock_store = MagicMock()
+    mock_thread = MagicMock()
+    mock_thread.id = "t1"
+    mock_thread.user_id = "alice"
+    mock_store.get_thread = AsyncMock(return_value=mock_thread)
+
+    # Create mock services
+    mock_runs = MagicMock()
+    mock_runs.store = mock_store
+    mock_runs.settings = Settings(always_on_enabled=True)
+    mock_approvals = MagicMock()
+
+    # Create app with settings that enable always-on
+    app = create_app(runs=mock_runs, approvals=mock_approvals)
+    app.state.temporal_client = MagicMock()
+
+    client = TestClient(app)
+
+    # Mock the ensure_thread_workflow and start_workflow
+    with patch("agui_harness.api.schedules.ensure_thread_workflow", new_callable=AsyncMock):
+        with patch.object(app.state.temporal_client, "start_workflow", new_callable=AsyncMock):
+            # Missing X-User-ID header
+            response = client.post("/v1/schedules", json={
+                "thread_id": "t1",
+                "cron": "0 3 * * *",
+                "prompt": "test"
+            })
+            assert response.status_code == 401
+
+            # Thread not found
+            mock_store.get_thread = AsyncMock(return_value=None)
+            response = client.post(
+                "/v1/schedules",
+                headers={"X-User-ID": "alice"},
+                json={
+                    "thread_id": "t1",
+                    "cron": "0 3 * * *",
+                    "prompt": "test"
+                }
+            )
+            assert response.status_code == 404
+
+            # Restore thread
+            mock_store.get_thread = AsyncMock(return_value=mock_thread)
+
+            # Not your thread - should return 404
+            mock_thread.user_id = "bob"
+            response = client.post(
+                "/v1/schedules",
+                headers={"X-User-ID": "alice"},
+                json={
+                    "thread_id": "t1",
+                    "cron": "0 3 * * *",
+                    "prompt": "test"
+                }
+            )
+            assert response.status_code == 404
+            mock_thread.user_id = "alice"  # Restore
+
+            # Missing thread_id
+            response = client.post(
+                "/v1/schedules",
+                headers={"X-User-ID": "alice"},
+                json={
+                    "cron": "0 3 * * *",
+                    "prompt": "test"
+                }
+            )
+            assert response.status_code == 400
+            assert response.json()["code"] == "INVALID_SCHEDULE"
+
+            # Missing cron
+            response = client.post(
+                "/v1/schedules",
+                headers={"X-User-ID": "alice"},
+                json={
+                    "thread_id": "t1",
+                    "prompt": "test"
+                }
+            )
+            assert response.status_code == 400
+            assert response.json()["code"] == "INVALID_SCHEDULE"
+
+            # Missing prompt
+            response = client.post(
+                "/v1/schedules",
+                headers={"X-User-ID": "alice"},
+                json={
+                    "thread_id": "t1",
+                    "cron": "0 3 * * *"
+                }
+            )
+            assert response.status_code == 400
+            assert response.json()["code"] == "INVALID_SCHEDULE"
+
+            # Invalid cron expression
+            response = client.post(
+                "/v1/schedules",
+                headers={"X-User-ID": "alice"},
+                json={
+                    "thread_id": "t1",
+                    "cron": "not-a-cron",
+                    "prompt": "test"
+                }
+            )
+            assert response.status_code == 400
+            assert response.json()["code"] == "INVALID_SCHEDULE"
+
+            # Forbidden field
+            response = client.post(
+                "/v1/schedules",
+                headers={"X-User-ID": "alice"},
+                json={
+                    "thread_id": "t1",
+                    "cron": "0 3 * * *",
+                    "prompt": "test",
+                    "user": "override"
+                }
+            )
+            assert response.status_code == 400
+            assert response.json()["code"] == "INVALID_SCHEDULE"
+
+
+def test_api_delete_schedule():
+    """Test API for deleting schedules."""
+    from unittest.mock import MagicMock, AsyncMock, patch
+    from fastapi.testclient import TestClient
+    from agui_harness.api.app import create_app
+    from agui_harness.config import Settings
+
+    # Create a mock store
+    mock_store = MagicMock()
+    mock_runs = MagicMock()
+    mock_runs.store = mock_store
+    mock_runs.settings = Settings(always_on_enabled=True)
+    mock_approvals = MagicMock()
+
+    # Create app
+    app = create_app(runs=mock_runs, approvals=mock_approvals)
+
+    # Mock temporal client
+    mock_handle = MagicMock()
+    mock_handle.cancel = AsyncMock()
+    mock_client = MagicMock()
+    mock_client.get_workflow_handle = MagicMock(return_value=mock_handle)
+    app.state.temporal_client = mock_client
+
+    client = TestClient(app)
+
+    # Valid delete
+    response = client.delete(
+        "/v1/schedules/cron:alice:t1:abc123:def456",
+        headers={"X-User-ID": "alice"}
+    )
+    assert response.status_code == 200
+    assert response.json()["cancelled"] is True
+
+    # Not your schedule - returns 404
+    response = client.delete(
+        "/v1/schedules/cron:bob:t1:abc123:def456",
+        headers={"X-User-ID": "alice"}
+    )
+    assert response.status_code == 404
+
+    # Invalid schedule ID format
+    response = client.delete(
+        "/v1/schedules/not-a-valid-id",
+        headers={"X-User-ID": "alice"}
+    )
+    assert response.status_code == 404
+
+
+def test_api_create_schedule_success():
+    """Test successful schedule creation."""
+    from unittest.mock import MagicMock, AsyncMock, patch
+    from fastapi.testclient import TestClient
+    from agui_harness.api.app import create_app
+    from agui_harness.config import Settings
+
+    # Create a mock store with a thread
+    mock_store = MagicMock()
+    mock_thread = MagicMock()
+    mock_thread.id = "t1"
+    mock_thread.user_id = "alice"
+    mock_store.get_thread = AsyncMock(return_value=mock_thread)
+
+    # Create mock services
+    mock_runs = MagicMock()
+    mock_runs.store = mock_store
+    mock_runs.settings = Settings(always_on_enabled=True, temporal_task_queue="agui-test")
+    mock_approvals = MagicMock()
+
+    # Create app
+    app = create_app(runs=mock_runs, approvals=mock_approvals)
+
+    # Mock temporal client
+    mock_client = MagicMock()
+    mock_client.start_workflow = AsyncMock()
+    app.state.temporal_client = mock_client
+
+    client = TestClient(app)
+
+    # Mock ensure_thread_workflow
+    with patch("agui_harness.api.schedules.ensure_thread_workflow", new_callable=AsyncMock):
+        response = client.post(
+            "/v1/schedules",
+            headers={"X-User-ID": "alice"},
+            json={
+                "thread_id": "t1",
+                "cron": "0 3 * * *",
+                "prompt": {"messages": [], "threadId": "t1"}
+            }
+        )
+
+        assert response.status_code == 202
+        data = response.json()
+        assert "schedule_id" in data
+        assert data["schedule_id"].startswith("cron:alice:t1:")
+        mock_client.start_workflow.assert_called_once()
