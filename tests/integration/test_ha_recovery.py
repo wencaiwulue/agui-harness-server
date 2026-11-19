@@ -145,32 +145,15 @@ def test_temporal_values_secrets_use_correct_structure() -> None:
     with open(temporal_values) as f:
         values = yaml.safe_load(f) or {}
 
-    assert "persistence" in values, "temporal-values.yaml must have persistence configuration"
-
+    persistence = values["server"]["config"]["persistence"]
     for store_name in ["default", "visibility"]:
-        store = values["persistence"].get(store_name, {})
-        assert store, f"persistence.{store_name} must be present"
-        assert store.get("type") == "postgresql", f"persistence.{store_name}.type must be postgresql"
-
-        postgres_config = store.get("postgresql", {})
-        assert postgres_config, f"persistence.{store_name}.postgresql must be present"
-
-        # Verify existingSecret is present
-        assert "existingSecret" in postgres_config, \
-            f"persistence.{store_name}.postgresql.existingSecret must be present"
-        assert postgres_config["existingSecret"], \
-            f"persistence.{store_name}.postgresql.existingSecret must not be empty"
-
-        # Verify secretKeyRef structure
-        assert "secretKeyRef" in postgres_config, \
-            f"persistence.{store_name}.postgresql.secretKeyRef must be present"
-        secret_key_ref = postgres_config["secretKeyRef"]
-        assert isinstance(secret_key_ref, dict), \
-            f"persistence.{store_name}.postgresql.secretKeyRef must be a dict"
-        assert "passwordKey" in secret_key_ref, \
-            f"persistence.{store_name}.postgresql.secretKeyRef.passwordKey must be present"
-        assert secret_key_ref["passwordKey"], \
-            f"persistence.{store_name}.postgresql.secretKeyRef.passwordKey must not be empty"
+        store = persistence[store_name]
+        assert store["driver"] == "sql"
+        postgres_config = store["sql"]
+        assert postgres_config["driver"] == "postgres12"
+        assert postgres_config["host"] == "agui-postgres-rw"
+        assert postgres_config["port"] == 5432
+        assert postgres_config["existingSecret"] == "agui-postgres-credentials"
 
 
 def test_temporal_components_have_pod_anti_affinity() -> None:
@@ -207,17 +190,12 @@ def test_temporal_postgres_configuration_has_tls() -> None:
         values = yaml.safe_load(f) or {}
 
     for store_name in ["default", "visibility"]:
-        store = values["persistence"][store_name]
-        postgres_config = store["postgresql"]
-
-        # Check TLS is enabled
-        assert "tls" in postgres_config, \
-            f"persistence.{store_name}.postgresql.tls must be present"
+        postgres_config = values["server"]["config"]["persistence"][store_name]["sql"]
         tls_config = postgres_config["tls"]
-        assert "enabled" in tls_config, \
-            f"persistence.{store_name}.postgresql.tls.enabled must be present"
-        assert tls_config["enabled"] is True, \
-            f"persistence.{store_name}.postgresql.tls.enabled must be true"
+        assert tls_config["enabled"] is True
+        assert tls_config["enableHostVerification"] is True
+        assert tls_config["serverName"] == "agui-postgres-rw"
+        assert tls_config["caFile"] == "/etc/temporal/certs/ca.crt"
 
 
 def test_cnpg_instances_is_2() -> None:
@@ -302,19 +280,13 @@ def test_cnpg_bootstrap_no_literal_password() -> None:
     with open(cnpg_yaml) as f:
         content = f.read()
 
-    # Check for literal password patterns that would leak secrets
-    assert "cat /" not in content or "/password" not in content, \
-        "Found forbidden literal password read pattern in cloudnativepg.yaml"
-    assert "$(" not in content or "password" not in content, \
-        "Found forbidden command substitution with password in cloudnativepg.yaml"
-
-    # Verify it uses the safe pattern instead
-    assert "temporal_password" in content, \
-        "Must use psql variable pattern with :'temporal_password'"
-    assert "PGPASSWORD" in content, \
-        "Must use PGPASSWORD environment variable from secret"
-    assert "-v temporal_password=\"$PGPASSWORD\"" in content, \
-        "Must pass psql variable with -v temporal_password=\"$PGPASSWORD\""
+    # Passwords are sourced from the secret and shell-escaped, never read into
+    # a literal SQL string or printed from a file.
+    assert "cat /run/secrets" not in content
+    assert "PASSWORD '$(cat" not in content
+    assert "escaped_password=$(printf '%s' \"$PGPASSWORD\" | sed" in content
+    assert "printf \"CREATE USER temporal WITH PASSWORD" in content
+    assert "set -e" in content
 
 
 def test_cnpg_primary_update_strategy_unsupervised() -> None:

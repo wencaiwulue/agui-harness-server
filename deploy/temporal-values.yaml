@@ -16,6 +16,53 @@ server:
     tag: 1.29.1
     pullPolicy: IfNotPresent
 
+  config:
+    persistence:
+      default:
+        driver: sql
+        sql:
+          driver: postgres12
+          host: agui-postgres-rw
+          port: 5432
+          database: temporal
+          user: temporal
+          existingSecret: agui-postgres-credentials
+          maxConns: 20
+          maxConnLifetime: 1h
+          tls:
+            enabled: true
+            enableHostVerification: true
+            serverName: agui-postgres-rw
+            caFile: /etc/temporal/certs/ca.crt
+      visibility:
+        driver: sql
+        sql:
+          driver: postgres12
+          host: agui-postgres-rw
+          port: 5432
+          database: temporal_visibility
+          user: temporal
+          existingSecret: agui-postgres-credentials
+          maxConns: 20
+          maxConnLifetime: 1h
+          tls:
+            enabled: true
+            enableHostVerification: true
+            serverName: agui-postgres-rw
+            caFile: /etc/temporal/certs/ca.crt
+
+  additionalVolumes:
+    - name: postgres-ca
+      secret:
+        secretName: agui-postgres-ca
+        items:
+          - key: ca.crt
+            path: ca.crt
+  additionalVolumeMounts:
+    - name: postgres-ca
+      mountPath: /etc/temporal/certs
+      readOnly: true
+
   # Configure Temporal components with 2+ replicas and anti-affinity
   frontend:
     replicaCount: 2
@@ -31,8 +78,8 @@ server:
             topologyKey: kubernetes.io/hostname
     resources:
       requests:
-        cpu: 250m
-        memory: 256Mi
+        cpu: 50m
+        memory: 64Mi
       limits:
         cpu: 1000m
         memory: 512Mi
@@ -51,8 +98,8 @@ server:
             topologyKey: kubernetes.io/hostname
     resources:
       requests:
-        cpu: 250m
-        memory: 512Mi
+        cpu: 50m
+        memory: 64Mi
       limits:
         cpu: 1000m
         memory: 1Gi
@@ -71,8 +118,8 @@ server:
             topologyKey: kubernetes.io/hostname
     resources:
       requests:
-        cpu: 250m
-        memory: 256Mi
+        cpu: 50m
+        memory: 64Mi
       limits:
         cpu: 1000m
         memory: 512Mi
@@ -91,8 +138,8 @@ server:
             topologyKey: kubernetes.io/hostname
     resources:
       requests:
-        cpu: 250m
-        memory: 256Mi
+        cpu: 50m
+        memory: 64Mi
       limits:
         cpu: 500m
         memory: 512Mi
@@ -104,6 +151,10 @@ web:
 # Disable admin tools (not required)
 admintools:
   enabled: false
+  image:
+    repository: temporalio/admin-tools
+    tag: 1.29.1-tctl-1.18.4-cli-1.5.0
+    pullPolicy: IfNotPresent
 
 # Configure schema setup jobs (uses existing secrets)
 schema:
@@ -114,43 +165,20 @@ schema:
     enabled: true
     backoffLimit: 100
 
-# Configure PostgreSQL persistence (uses CNPG cluster)
-persistence:
-  default:
-    type: postgresql
-    postgresql:
-      host: agui-postgres-rw
-      port: 5432
-      database: temporal
-      user: temporal
-      existingSecret: agui-postgres-credentials
-      secretKeyRef:
-        passwordKey: password
-      # TLS required for production
-      tls:
-        enabled: true
-        # Uses CNPG CA cert - mount from secret in actual deployment
-        # caPath: /etc/temporal/certs/ca.crt
-        # certPath: /etc/temporal/certs/tls.crt
-        # keyPath: /etc/temporal/certs/tls.key
-
-  visibility:
-    type: postgresql
-    postgresql:
-      host: agui-postgres-rw
-      port: 5432
-      database: temporal_visibility
-      user: temporal
-      existingSecret: agui-postgres-credentials
-      secretKeyRef:
-        passwordKey: password
-      # TLS required for production
-      tls:
-        enabled: true
-
-# Disable Elasticsearch (uses PostgreSQL visibility instead)
+# Disable bundled databases; CNPG is external.
+cassandra:
+  enabled: false
+mysql:
+  enabled: false
+postgresql:
+  enabled: false
 elasticsearch:
   enabled: false
+
+# The bootstrap job creates databases; chart setup/update applies schemas.
+schema:
+  createDatabase:
+    enabled: false
 
 # Disable Cassandra (uses PostgreSQL instead)
 cassandra:
@@ -164,9 +192,11 @@ mysql:
 postgresql:
   enabled: false
 
-# Prometheus metrics configuration
+# Prometheus metrics configuration (UI/stack not required for this deployment)
 prometheus:
-  enabled: true
+  enabled: false
+grafana:
+  enabled: false
   scrapeConfig:
     enabled: true
 

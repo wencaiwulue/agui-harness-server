@@ -62,7 +62,7 @@ spec:
   # using a job that runs after cluster is ready
   enableSuperuserAccess: true
   superuserSecret:
-    name: agui-postgres-credentials
+    name: agui-postgres-superuser
 
   # Resource configuration
   resources:
@@ -75,14 +75,9 @@ spec:
 
   # Pod anti-affinity for HA
   affinity:
-    podAntiAffinity:
-      preferredDuringSchedulingIgnoredDuringExecution:
-      - weight: 100
-        podAffinityTerm:
-          labelSelector:
-            matchLabels:
-              cnpg.io/cluster: agui-postgres
-          topologyKey: kubernetes.io/hostname
+    enablePodAntiAffinity: true
+    podAntiAffinityType: preferred
+    topologyKey: kubernetes.io/hostname
 
   # Monitoring
   monitoring:
@@ -112,50 +107,102 @@ spec:
         - name: PGUSER
           valueFrom:
             secretKeyRef:
-              name: agui-postgres-credentials
+              name: agui-postgres-superuser
               key: username
         - name: PGPASSWORD
           valueFrom:
             secretKeyRef:
-              name: agui-postgres-credentials
+              name: agui-postgres-superuser
               key: password
         command:
         - /bin/sh
         - -c
         - |
-          # Wait for PostgreSQL to be ready
+          set -e
           until psql -d postgres -c 'SELECT 1;'; do
             echo "Waiting for PostgreSQL..."
             sleep 5
           done
 
-          # Create Temporal database user if not exists
-          # Uses psql variable from PGPASSWORD environment - never echoes the secret
-          echo "Creating Temporal user..."
-          psql -d postgres -v temporal_password="$PGPASSWORD" <<-'SQL'
-            DO $$
-            BEGIN
-              IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'temporal') THEN
-                CREATE USER temporal WITH PASSWORD :'temporal_password';
-              END IF;
-            END
-            $$;
-          SQL
+          if [ "$(psql -d postgres -tAc "SELECT COUNT(*) FROM pg_catalog.pg_roles WHERE rolname='temporal'")" = "0" ]; then
+            escaped_password=$(printf '%s' "$PGPASSWORD" | sed "s/'/''/g")
+            printf "CREATE USER temporal WITH PASSWORD '%s';\n" "$escaped_password" | psql -d postgres
+          fi
 
-          # Create Temporal default database if not exists
-          echo "Creating Temporal default database..."
-          psql -d postgres <<-'SQL'
-            SELECT 'CREATE DATABASE temporal'
-            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal')\gexec
-            GRANT ALL PRIVILEGES ON DATABASE temporal TO temporal;
-          SQL
-
-          # Create Temporal visibility database if not exists
-          echo "Creating Temporal visibility database..."
-          psql -d postgres <<-'SQL'
-            SELECT 'CREATE DATABASE temporal_visibility'
-            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal_visibility')\gexec
-            GRANT ALL PRIVILEGES ON DATABASE temporal_visibility TO temporal;
-          SQL
-
+          printf "SELECT 'CREATE DATABASE temporal' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal')\\gexec\n" | psql -d postgres
+          psql -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE temporal TO temporal;"
+          psql -d temporal -c "GRANT ALL ON SCHEMA public TO temporal;"
+          printf "SELECT 'CREATE DATABASE temporal_visibility' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal_visibility')\\gexec\n" | psql -d postgres
+          psql -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE temporal_visibility TO temporal;"
+          psql -d temporal_visibility -c "GRANT ALL ON SCHEMA public TO temporal;"
           echo "Bootstrap complete!"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-postgres-runtime
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: agui-postgres
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - {port: 5432, protocol: TCP}
+        - {port: 8000, protocol: TCP}
+        - {port: 9187, protocol: TCP}
+  egress:
+    - to:
+        - podSelector: {}
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - ipBlock: {cidr: 10.0.0.0/8}
+        - ipBlock: {cidr: 172.16.0.0/12}
+        - ipBlock: {cidr: 192.168.0.0/16}
+        - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-postgres-bootstrap-allow
+spec:
+  podSelector:
+    matchLabels:
+      job-name: agui-postgres-bootstrap
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: agui-postgres
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}

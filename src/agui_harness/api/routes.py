@@ -7,7 +7,7 @@ from agui_harness.agui.sse_heartbeat import with_sse_heartbeat
 from agui_harness.api.auth import current_user
 from agui_harness.api.schemas import RunAgentInput
 from agui_harness.errors import HarnessError
-from agui_harness.domain import RunStatus, RunKind
+from agui_harness.domain import RunStatus, RunKind, Engine
 
 router = APIRouter()
 
@@ -79,6 +79,31 @@ async def start_run(body: RunAgentInput, request: Request):
         )
 
     event_type = "resume" if body.resume else "prompt"
+
+    # Create thread if it doesn't exist
+    thread = await request.app.state.runs.store.get_thread(body.threadId)
+    if thread is None:
+        # New thread - engine is required!
+        engine_str = body.forwardedProps.engine
+        if engine_str is None:
+            raise HarnessError("INVALID_ENGINE", "Engine is required for new threads", 400)
+        try:
+            engine = Engine(engine_str)
+        except ValueError:
+            raise HarnessError("INVALID_ENGINE", f"Invalid engine: {engine_str}", 400)
+        # Validate model against engine allowlist
+        model = body.forwardedProps.model
+        allowed_models = request.app.state.settings.engine_models.get(engine_str, [])
+        if model is not None and allowed_models and model not in allowed_models:
+            raise HarnessError("INVALID_MODEL", f"Model {model} not allowed for engine {engine_str}", 400)
+        # Resolve workspace
+        workspace_name = body.forwardedProps.workspace or "default"
+        workspace = request.app.state.runs.workspace_provider.resolve(user_id, workspace_name)
+        thread = await request.app.state.runs.store.create_thread(body.threadId, user_id, workspace.id, engine, model)
+    else:
+        # Existing thread - validate ownership
+        if thread.user_id != user_id:
+            raise HarnessError("FORBIDDEN", "Not your thread", 403)
 
     # Check if this run already exists
     existing_run = await request.app.state.runs.store.get_run(body.runId)

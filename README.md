@@ -139,7 +139,12 @@ This section describes the production HA deployment using Temporal for workflow 
 kubectl create secret generic agui-postgres-credentials \
   --from-literal=username=agui \
   --from-literal=password=change-me-please \
-  --from-literal=database-url=postgresql+psycopg://agui:change-me-please@agui-postgres-rw:5432/agui_harness
+  --from-literal=database-url='postgresql+psycopg://agui:change-me-please@agui-postgres-rw:5432/agui_harness?sslmode=require'
+
+# CNPG superuser (separate from the application owner)
+kubectl create secret generic agui-postgres-superuser \
+  --from-literal=username=postgres \
+  --from-literal=password=change-me-please
 
 # LiteLLM master key
 kubectl create secret generic agui-litellm-credentials \
@@ -150,7 +155,7 @@ kubectl create secret generic agui-litellm-credentials \
 
 ```bash
 # Install CloudNativePG operator first
-kubectl apply -f https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.24.0/cnpg-1.24.0.yaml
+kubectl apply --server-side --force-conflicts -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
 
 # Wait for operator to be ready
 kubectl wait --for=condition=available --timeout=120s deployment/cnpg-controller-manager -n cnpg-system
@@ -217,7 +222,6 @@ kubectl apply -f deploy/temporal.yaml
 
 This deploys:
 - `agui-harness-worker` (2 replicas): Temporal worker that executes workflows and activities
-- `agui-harness-control` (2 replicas): API control plane that accepts requests and dispatches to Temporal
 - `agui-harness-control` (2 replicas): API control plane that accepts requests and dispatches to Temporal
 
 Both deployments use pod anti-affinity to ensure replicas are scheduled on different nodes.

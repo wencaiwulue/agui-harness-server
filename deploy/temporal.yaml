@@ -18,131 +18,558 @@
 # ============================================================
 
 ---
-# Temporal Frontend Service
+---
 apiVersion: v1
-kind: Service
+kind: ConfigMap
 metadata:
-  name: temporal-frontend
+  name: "temporal-frontend-config"
   labels:
     app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: frontend
-spec:
-  type: ClusterIP
-  ports:
-    - port: 7233
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: frontend
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/part-of: temporal
+data:
+  config_template.yaml: |-
+    log:
+      stdout: true
+      level: "debug,info"
+
+    persistence:
+      defaultStore: default
+      visibilityStore: visibility
+      numHistoryShards: 512
+      datastores:
+        default:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: temporal
+            password: "{{ .Env.TEMPORAL_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+        visibility:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal_visibility"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: "temporal"
+            password: "{{ .Env.TEMPORAL_VISIBILITY_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+
+    global:
+      membership:
+        name: temporal
+        maxJoinDuration: 30s
+        broadcastAddress: {{ default .Env.POD_IP "0.0.0.0" }}
+
+      pprof:
+        port: 7936
+
+      metrics:
+        tags:
+          type: frontend
+        prometheus:
+          timerType: histogram
+          listenAddress: "0.0.0.0:9090"
+
+    services:
+      frontend:
+        rpc:
+          grpcPort: 7233
+          membershipPort: 6933
+          bindOnIP: "0.0.0.0"
+
+      history:
+        rpc:
+          grpcPort: 7234
+          membershipPort: 6934
+          bindOnIP: "0.0.0.0"
+
+      matching:
+        rpc:
+          grpcPort: 7235
+          membershipPort: 6935
+          bindOnIP: "0.0.0.0"
+
+      worker:
+        rpc:
+          grpcPort: 7239
+          membershipPort: 6939
+          bindOnIP: "0.0.0.0"
+    clusterMetadata:
+      enableGlobalDomain: false
+      failoverVersionIncrement: 10
+      masterClusterName: "active"
+      currentClusterName: "active"
+      clusterInformation:
+        active:
+          enabled: true
+          initialFailoverVersion: 1
+          rpcName: "temporal-frontend"
+          rpcAddress: "127.0.0.1:7933"
+    dcRedirectionPolicy:
+      policy: "noop"
+      toDC: ""
+    archival:
+      status: "disabled"
+
+    publicClient:
+      hostPort: "temporal-frontend:7233"
+
+    dynamicConfigClient:
+      filepath: "/etc/temporal/dynamic_config/dynamic_config.yaml"
+      pollInterval: "10s"
 ---
-# Temporal Frontend Headless Service
 apiVersion: v1
-kind: Service
+kind: ConfigMap
 metadata:
-  name: temporal-frontend-headless
+  name: "temporal-history-config"
   labels:
     app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: frontend
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - port: 7233
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-    - port: 9090
-      targetPort: metrics
-      protocol: TCP
-      name: metrics
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: frontend
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/part-of: temporal
+data:
+  config_template.yaml: |-
+    log:
+      stdout: true
+      level: "debug,info"
+
+    persistence:
+      defaultStore: default
+      visibilityStore: visibility
+      numHistoryShards: 512
+      datastores:
+        default:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: temporal
+            password: "{{ .Env.TEMPORAL_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+        visibility:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal_visibility"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: "temporal"
+            password: "{{ .Env.TEMPORAL_VISIBILITY_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+
+    global:
+      membership:
+        name: temporal
+        maxJoinDuration: 30s
+        broadcastAddress: {{ default .Env.POD_IP "0.0.0.0" }}
+
+      pprof:
+        port: 7936
+
+      metrics:
+        tags:
+          type: history
+        prometheus:
+          timerType: histogram
+          listenAddress: "0.0.0.0:9090"
+
+    services:
+      frontend:
+        rpc:
+          grpcPort: 7233
+          membershipPort: 6933
+          bindOnIP: "0.0.0.0"
+
+      history:
+        rpc:
+          grpcPort: 7234
+          membershipPort: 6934
+          bindOnIP: "0.0.0.0"
+
+      matching:
+        rpc:
+          grpcPort: 7235
+          membershipPort: 6935
+          bindOnIP: "0.0.0.0"
+
+      worker:
+        rpc:
+          grpcPort: 7239
+          membershipPort: 6939
+          bindOnIP: "0.0.0.0"
+    clusterMetadata:
+      enableGlobalDomain: false
+      failoverVersionIncrement: 10
+      masterClusterName: "active"
+      currentClusterName: "active"
+      clusterInformation:
+        active:
+          enabled: true
+          initialFailoverVersion: 1
+          rpcName: "temporal-frontend"
+          rpcAddress: "127.0.0.1:7933"
+    dcRedirectionPolicy:
+      policy: "noop"
+      toDC: ""
+    archival:
+      status: "disabled"
+
+    publicClient:
+      hostPort: "temporal-frontend:7233"
+
+    dynamicConfigClient:
+      filepath: "/etc/temporal/dynamic_config/dynamic_config.yaml"
+      pollInterval: "10s"
 ---
-# Temporal Frontend Deployment
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "temporal-matching-config"
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/part-of: temporal
+data:
+  config_template.yaml: |-
+    log:
+      stdout: true
+      level: "debug,info"
+
+    persistence:
+      defaultStore: default
+      visibilityStore: visibility
+      numHistoryShards: 512
+      datastores:
+        default:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: temporal
+            password: "{{ .Env.TEMPORAL_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+        visibility:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal_visibility"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: "temporal"
+            password: "{{ .Env.TEMPORAL_VISIBILITY_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+
+    global:
+      membership:
+        name: temporal
+        maxJoinDuration: 30s
+        broadcastAddress: {{ default .Env.POD_IP "0.0.0.0" }}
+
+      pprof:
+        port: 7936
+
+      metrics:
+        tags:
+          type: matching
+        prometheus:
+          timerType: histogram
+          listenAddress: "0.0.0.0:9090"
+
+    services:
+      frontend:
+        rpc:
+          grpcPort: 7233
+          membershipPort: 6933
+          bindOnIP: "0.0.0.0"
+
+      history:
+        rpc:
+          grpcPort: 7234
+          membershipPort: 6934
+          bindOnIP: "0.0.0.0"
+
+      matching:
+        rpc:
+          grpcPort: 7235
+          membershipPort: 6935
+          bindOnIP: "0.0.0.0"
+
+      worker:
+        rpc:
+          grpcPort: 7239
+          membershipPort: 6939
+          bindOnIP: "0.0.0.0"
+    clusterMetadata:
+      enableGlobalDomain: false
+      failoverVersionIncrement: 10
+      masterClusterName: "active"
+      currentClusterName: "active"
+      clusterInformation:
+        active:
+          enabled: true
+          initialFailoverVersion: 1
+          rpcName: "temporal-frontend"
+          rpcAddress: "127.0.0.1:7933"
+    dcRedirectionPolicy:
+      policy: "noop"
+      toDC: ""
+    archival:
+      status: "disabled"
+
+    publicClient:
+      hostPort: "temporal-frontend:7233"
+
+    dynamicConfigClient:
+      filepath: "/etc/temporal/dynamic_config/dynamic_config.yaml"
+      pollInterval: "10s"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "temporal-worker-config"
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/part-of: temporal
+data:
+  config_template.yaml: |-
+    log:
+      stdout: true
+      level: "debug,info"
+
+    persistence:
+      defaultStore: default
+      visibilityStore: visibility
+      numHistoryShards: 512
+      datastores:
+        default:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: temporal
+            password: "{{ .Env.TEMPORAL_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+        visibility:
+          sql:
+            pluginName: "postgres12"
+            driverName: "postgres12"
+            databaseName: "temporal_visibility"
+            connectAddr: "agui-postgres-rw:5432"
+            connectProtocol: "tcp"
+            user: "temporal"
+            password: "{{ .Env.TEMPORAL_VISIBILITY_STORE_PASSWORD }}"
+            maxConnLifetime: 1h
+            maxConns: 20
+            secretName: ""
+            tls:
+              caFile: /etc/temporal/certs/ca.crt
+              enableHostVerification: true
+              enabled: true
+              serverName: agui-postgres-rw
+
+    global:
+      membership:
+        name: temporal
+        maxJoinDuration: 30s
+        broadcastAddress: {{ default .Env.POD_IP "0.0.0.0" }}
+
+      pprof:
+        port: 7936
+
+      metrics:
+        tags:
+          type: worker
+        prometheus:
+          timerType: histogram
+          listenAddress: "0.0.0.0:9090"
+
+    services:
+      frontend:
+        rpc:
+          grpcPort: 7233
+          membershipPort: 6933
+          bindOnIP: "0.0.0.0"
+
+      history:
+        rpc:
+          grpcPort: 7234
+          membershipPort: 6934
+          bindOnIP: "0.0.0.0"
+
+      matching:
+        rpc:
+          grpcPort: 7235
+          membershipPort: 6935
+          bindOnIP: "0.0.0.0"
+
+      worker:
+        rpc:
+          grpcPort: 7239
+          membershipPort: 6939
+          bindOnIP: "0.0.0.0"
+    clusterMetadata:
+      enableGlobalDomain: false
+      failoverVersionIncrement: 10
+      masterClusterName: "active"
+      currentClusterName: "active"
+      clusterInformation:
+        active:
+          enabled: true
+          initialFailoverVersion: 1
+          rpcName: "temporal-frontend"
+          rpcAddress: "127.0.0.1:7933"
+    dcRedirectionPolicy:
+      policy: "noop"
+      toDC: ""
+    archival:
+      status: "disabled"
+
+    publicClient:
+      hostPort: "temporal-frontend:7233"
+
+    dynamicConfigClient:
+      filepath: "/etc/temporal/dynamic_config/dynamic_config.yaml"
+      pollInterval: "10s"
+---
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: temporal-frontend
   labels:
     app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
     app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: temporal
 spec:
   replicas: 2
   selector:
     matchLabels:
       app.kubernetes.io/name: temporal
+      app.kubernetes.io/instance: temporal
       app.kubernetes.io/component: frontend
   template:
     metadata:
       labels:
         app.kubernetes.io/name: temporal
+        helm.sh/chart: temporal-0.41.0
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/instance: temporal
+        app.kubernetes.io/version: 1.24.1
         app.kubernetes.io/component: frontend
+        app.kubernetes.io/part-of: temporal
+      annotations:
+        checksum/config: 590d9f22cfe38147f12e7e84c22176a9593978da219b929a1ff9f35e29e8a324
+        prometheus.io/job: temporal-frontend
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9090'
     spec:
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 100
-            podAffinityTerm:
-              labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: temporal
-                  app.kubernetes.io/component: frontend
-              topologyKey: kubernetes.io/hostname
+      
       securityContext:
-        runAsNonRoot: true
+        fsGroup: 1000
         runAsUser: 1000
       containers:
         - name: temporal-frontend
-          image: temporalio/server:1.29.1
+          image: "temporalio/server:1.29.1"
           imagePullPolicy: IfNotPresent
-          args:
-            - temporal-server
-            - --service=frontend
-            - --port=7233
           env:
             - name: POD_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
+            - name: ENABLE_ES
+              value: ""
+            - name: ES_SEEDS
+              value: "elasticsearch-master-headless"
+            - name: ES_PORT
+              value: "9200"
+            - name: ES_VERSION
+              value: "v7"
+            - name: ES_SCHEME
+              value: "http"
+            - name: ES_VIS_INDEX
+              value: "temporal_visibility_v1_dev"
+            - name: ES_USER
+              value: ""
+            - name: ES_PWD
+              value: ""
             - name: SERVICES
               value: frontend
-            - name: DB
-              value: postgres
-            - name: DB_PORT
-              value: "5432"
-            - name: DB_HOST
-              value: agui-postgres-rw
-            - name: DB_USER
-              value: temporal
-            - name: DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: DBNAME
-              value: temporal
-            - name: VISIBILITY_DB
-              value: postgres
-            - name: VISIBILITY_DB_HOST
-              value: agui-postgres-rw
-            - name: VISIBILITY_DB_PORT
-              value: "5432"
-            - name: VISIBILITY_DB_USER
-              value: temporal
-            - name: VISIBILITY_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: VISIBILITY_DBNAME
-              value: temporal_visibility
             - name: TEMPORAL_STORE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -161,155 +588,118 @@ spec:
               containerPort: 9090
               protocol: TCP
           livenessProbe:
-            initialDelaySeconds: 150
-            tcpSocket:
-              port: 7233
-          readinessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: 7233
+             initialDelaySeconds: 150
+             tcpSocket:
+               port: rpc
+          volumeMounts:
+            - name: config
+              mountPath: /etc/temporal/config/config_template.yaml
+              subPath: config_template.yaml
+            - name: dynamic-config
+              mountPath: /etc/temporal/dynamic_config
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
           resources:
-            requests:
-              cpu: 250m
-              memory: 256Mi
             limits:
               cpu: 1000m
               memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+      volumes:
+        - name: config
+          configMap:
+            name: "temporal-frontend-config"
+        - name: dynamic-config
+          configMap:
+            name: "temporal-dynamic-config"
+            items:
+            - key: dynamic_config.yaml
+              path: dynamic_config.yaml
+        - name: postgres-ca
+          secret:
+            items:
+            - key: ca.crt
+              path: ca.crt
+            secretName: agui-postgres-ca
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: frontend
+                  app.kubernetes.io/name: temporal
+              topologyKey: kubernetes.io/hostname
+            weight: 100
 ---
-# Temporal History Service
-apiVersion: v1
-kind: Service
-metadata:
-  name: temporal-history
-  labels:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: history
-spec:
-  type: ClusterIP
-  ports:
-    - port: 7234
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-    - port: 7934
-      targetPort: membership
-      protocol: TCP
-      name: membership
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: history
----
-# Temporal History Headless Service
-apiVersion: v1
-kind: Service
-metadata:
-  name: temporal-history-headless
-  labels:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: history
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - port: 7234
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-    - port: 7934
-      targetPort: membership
-      protocol: TCP
-      name: membership
-    - port: 9090
-      targetPort: metrics
-      protocol: TCP
-      name: metrics
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: history
----
-# Temporal History Deployment
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: temporal-history
   labels:
     app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
     app.kubernetes.io/component: history
+    app.kubernetes.io/part-of: temporal
 spec:
   replicas: 2
   selector:
     matchLabels:
       app.kubernetes.io/name: temporal
+      app.kubernetes.io/instance: temporal
       app.kubernetes.io/component: history
   template:
     metadata:
       labels:
         app.kubernetes.io/name: temporal
+        helm.sh/chart: temporal-0.41.0
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/instance: temporal
+        app.kubernetes.io/version: 1.24.1
         app.kubernetes.io/component: history
+        app.kubernetes.io/part-of: temporal
+      annotations:
+        checksum/config: 590d9f22cfe38147f12e7e84c22176a9593978da219b929a1ff9f35e29e8a324
+        prometheus.io/job: temporal-history
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9090'
     spec:
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 100
-            podAffinityTerm:
-              labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: temporal
-                  app.kubernetes.io/component: history
-              topologyKey: kubernetes.io/hostname
+      
       securityContext:
-        runAsNonRoot: true
+        fsGroup: 1000
         runAsUser: 1000
       containers:
         - name: temporal-history
-          image: temporalio/server:1.29.1
+          image: "temporalio/server:1.29.1"
           imagePullPolicy: IfNotPresent
-          args:
-            - temporal-server
-            - --service=history
-            - --port=7234
-            - --membership-port=7934
           env:
             - name: POD_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
+            - name: ENABLE_ES
+              value: ""
+            - name: ES_SEEDS
+              value: "elasticsearch-master-headless"
+            - name: ES_PORT
+              value: "9200"
+            - name: ES_VERSION
+              value: "v7"
+            - name: ES_SCHEME
+              value: "http"
+            - name: ES_VIS_INDEX
+              value: "temporal_visibility_v1_dev"
+            - name: ES_USER
+              value: ""
+            - name: ES_PWD
+              value: ""
             - name: SERVICES
               value: history
-            - name: DB
-              value: postgres
-            - name: DB_PORT
-              value: "5432"
-            - name: DB_HOST
-              value: agui-postgres-rw
-            - name: DB_USER
-              value: temporal
-            - name: DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: DBNAME
-              value: temporal
-            - name: VISIBILITY_DB
-              value: postgres
-            - name: VISIBILITY_DB_HOST
-              value: agui-postgres-rw
-            - name: VISIBILITY_DB_PORT
-              value: "5432"
-            - name: VISIBILITY_DB_USER
-              value: temporal
-            - name: VISIBILITY_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: VISIBILITY_DBNAME
-              value: temporal_visibility
             - name: TEMPORAL_STORE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -324,162 +714,122 @@ spec:
             - name: rpc
               containerPort: 7234
               protocol: TCP
-            - name: membership
-              containerPort: 7934
-              protocol: TCP
             - name: metrics
               containerPort: 9090
               protocol: TCP
           livenessProbe:
-            initialDelaySeconds: 150
-            tcpSocket:
-              port: 7234
-          readinessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: 7234
+             initialDelaySeconds: 150
+             tcpSocket:
+               port: rpc
+          volumeMounts:
+            - name: config
+              mountPath: /etc/temporal/config/config_template.yaml
+              subPath: config_template.yaml
+            - name: dynamic-config
+              mountPath: /etc/temporal/dynamic_config
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
           resources:
-            requests:
-              cpu: 250m
-              memory: 512Mi
             limits:
               cpu: 1000m
               memory: 1Gi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+      volumes:
+        - name: config
+          configMap:
+            name: "temporal-history-config"
+        - name: dynamic-config
+          configMap:
+            name: "temporal-dynamic-config"
+            items:
+            - key: dynamic_config.yaml
+              path: dynamic_config.yaml
+        - name: postgres-ca
+          secret:
+            items:
+            - key: ca.crt
+              path: ca.crt
+            secretName: agui-postgres-ca
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: history
+                  app.kubernetes.io/name: temporal
+              topologyKey: kubernetes.io/hostname
+            weight: 100
 ---
-# Temporal Matching Service
-apiVersion: v1
-kind: Service
-metadata:
-  name: temporal-matching
-  labels:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: matching
-spec:
-  type: ClusterIP
-  ports:
-    - port: 7235
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-    - port: 7935
-      targetPort: membership
-      protocol: TCP
-      name: membership
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: matching
----
-# Temporal Matching Headless Service
-apiVersion: v1
-kind: Service
-metadata:
-  name: temporal-matching-headless
-  labels:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: matching
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - port: 7235
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-    - port: 7935
-      targetPort: membership
-      protocol: TCP
-      name: membership
-    - port: 9090
-      targetPort: metrics
-      protocol: TCP
-      name: metrics
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: matching
----
-# Temporal Matching Deployment
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: temporal-matching
   labels:
     app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
     app.kubernetes.io/component: matching
+    app.kubernetes.io/part-of: temporal
 spec:
   replicas: 2
   selector:
     matchLabels:
       app.kubernetes.io/name: temporal
+      app.kubernetes.io/instance: temporal
       app.kubernetes.io/component: matching
   template:
     metadata:
       labels:
         app.kubernetes.io/name: temporal
+        helm.sh/chart: temporal-0.41.0
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/instance: temporal
+        app.kubernetes.io/version: 1.24.1
         app.kubernetes.io/component: matching
+        app.kubernetes.io/part-of: temporal
+      annotations:
+        checksum/config: 590d9f22cfe38147f12e7e84c22176a9593978da219b929a1ff9f35e29e8a324
+        prometheus.io/job: temporal-matching
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9090'
     spec:
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 100
-            podAffinityTerm:
-              labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: temporal
-                  app.kubernetes.io/component: matching
-              topologyKey: kubernetes.io/hostname
+      
       securityContext:
-        runAsNonRoot: true
+        fsGroup: 1000
         runAsUser: 1000
       containers:
         - name: temporal-matching
-          image: temporalio/server:1.29.1
+          image: "temporalio/server:1.29.1"
           imagePullPolicy: IfNotPresent
-          args:
-            - temporal-server
-            - --service=matching
-            - --port=7235
-            - --membership-port=7935
           env:
             - name: POD_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
+            - name: ENABLE_ES
+              value: ""
+            - name: ES_SEEDS
+              value: "elasticsearch-master-headless"
+            - name: ES_PORT
+              value: "9200"
+            - name: ES_VERSION
+              value: "v7"
+            - name: ES_SCHEME
+              value: "http"
+            - name: ES_VIS_INDEX
+              value: "temporal_visibility_v1_dev"
+            - name: ES_USER
+              value: ""
+            - name: ES_PWD
+              value: ""
             - name: SERVICES
               value: matching
-            - name: DB
-              value: postgres
-            - name: DB_PORT
-              value: "5432"
-            - name: DB_HOST
-              value: agui-postgres-rw
-            - name: DB_USER
-              value: temporal
-            - name: DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: DBNAME
-              value: temporal
-            - name: VISIBILITY_DB
-              value: postgres
-            - name: VISIBILITY_DB_HOST
-              value: agui-postgres-rw
-            - name: VISIBILITY_DB_PORT
-              value: "5432"
-            - name: VISIBILITY_DB_USER
-              value: temporal
-            - name: VISIBILITY_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: VISIBILITY_DBNAME
-              value: temporal_visibility
             - name: TEMPORAL_STORE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -494,162 +844,122 @@ spec:
             - name: rpc
               containerPort: 7235
               protocol: TCP
-            - name: membership
-              containerPort: 7935
-              protocol: TCP
             - name: metrics
               containerPort: 9090
               protocol: TCP
           livenessProbe:
-            initialDelaySeconds: 150
-            tcpSocket:
-              port: 7235
-          readinessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: 7235
+             initialDelaySeconds: 150
+             tcpSocket:
+               port: rpc
+          volumeMounts:
+            - name: config
+              mountPath: /etc/temporal/config/config_template.yaml
+              subPath: config_template.yaml
+            - name: dynamic-config
+              mountPath: /etc/temporal/dynamic_config
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
           resources:
-            requests:
-              cpu: 250m
-              memory: 256Mi
             limits:
               cpu: 1000m
               memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+      volumes:
+        - name: config
+          configMap:
+            name: "temporal-matching-config"
+        - name: dynamic-config
+          configMap:
+            name: "temporal-dynamic-config"
+            items:
+            - key: dynamic_config.yaml
+              path: dynamic_config.yaml
+        - name: postgres-ca
+          secret:
+            items:
+            - key: ca.crt
+              path: ca.crt
+            secretName: agui-postgres-ca
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: matching
+                  app.kubernetes.io/name: temporal
+              topologyKey: kubernetes.io/hostname
+            weight: 100
 ---
-# Temporal Worker Service
-apiVersion: v1
-kind: Service
-metadata:
-  name: temporal-worker
-  labels:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: worker
-spec:
-  type: ClusterIP
-  ports:
-    - port: 7239
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-    - port: 7939
-      targetPort: membership
-      protocol: TCP
-      name: membership
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: worker
----
-# Temporal Worker Headless Service
-apiVersion: v1
-kind: Service
-metadata:
-  name: temporal-worker-headless
-  labels:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: worker
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - port: 7239
-      targetPort: rpc
-      protocol: TCP
-      name: grpc-rpc
-    - port: 7939
-      targetPort: membership
-      protocol: TCP
-      name: membership
-    - port: 9090
-      targetPort: metrics
-      protocol: TCP
-      name: metrics
-  selector:
-    app.kubernetes.io/name: temporal
-    app.kubernetes.io/component: worker
----
-# Temporal Worker Deployment
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: temporal-worker
   labels:
     app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
     app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: temporal
 spec:
   replicas: 2
   selector:
     matchLabels:
       app.kubernetes.io/name: temporal
+      app.kubernetes.io/instance: temporal
       app.kubernetes.io/component: worker
   template:
     metadata:
       labels:
         app.kubernetes.io/name: temporal
+        helm.sh/chart: temporal-0.41.0
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/instance: temporal
+        app.kubernetes.io/version: 1.24.1
         app.kubernetes.io/component: worker
+        app.kubernetes.io/part-of: temporal
+      annotations:
+        checksum/config: 590d9f22cfe38147f12e7e84c22176a9593978da219b929a1ff9f35e29e8a324
+        prometheus.io/job: temporal-worker
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9090'
     spec:
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 100
-            podAffinityTerm:
-              labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: temporal
-                  app.kubernetes.io/component: worker
-              topologyKey: kubernetes.io/hostname
+      
       securityContext:
-        runAsNonRoot: true
+        fsGroup: 1000
         runAsUser: 1000
       containers:
         - name: temporal-worker
-          image: temporalio/server:1.29.1
+          image: "temporalio/server:1.29.1"
           imagePullPolicy: IfNotPresent
-          args:
-            - temporal-server
-            - --service=worker
-            - --port=7239
-            - --membership-port=7939
           env:
             - name: POD_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
+            - name: ENABLE_ES
+              value: ""
+            - name: ES_SEEDS
+              value: "elasticsearch-master-headless"
+            - name: ES_PORT
+              value: "9200"
+            - name: ES_VERSION
+              value: "v7"
+            - name: ES_SCHEME
+              value: "http"
+            - name: ES_VIS_INDEX
+              value: "temporal_visibility_v1_dev"
+            - name: ES_USER
+              value: ""
+            - name: ES_PWD
+              value: ""
             - name: SERVICES
               value: worker
-            - name: DB
-              value: postgres
-            - name: DB_PORT
-              value: "5432"
-            - name: DB_HOST
-              value: agui-postgres-rw
-            - name: DB_USER
-              value: temporal
-            - name: DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: DBNAME
-              value: temporal
-            - name: VISIBILITY_DB
-              value: postgres
-            - name: VISIBILITY_DB_HOST
-              value: agui-postgres-rw
-            - name: VISIBILITY_DB_PORT
-              value: "5432"
-            - name: VISIBILITY_DB_USER
-              value: temporal
-            - name: VISIBILITY_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agui-postgres-credentials
-                  key: password
-            - name: VISIBILITY_DBNAME
-              value: temporal_visibility
             - name: TEMPORAL_STORE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -664,34 +974,485 @@ spec:
             - name: rpc
               containerPort: 7239
               protocol: TCP
-            - name: membership
-              containerPort: 7939
-              protocol: TCP
             - name: metrics
               containerPort: 9090
               protocol: TCP
-          livenessProbe:
-            initialDelaySeconds: 150
-            tcpSocket:
-              port: 7239
-          readinessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: 7239
+          volumeMounts:
+            - name: config
+              mountPath: /etc/temporal/config/config_template.yaml
+              subPath: config_template.yaml
+            - name: dynamic-config
+              mountPath: /etc/temporal/dynamic_config
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
           resources:
-            requests:
-              cpu: 250m
-              memory: 256Mi
             limits:
               cpu: 500m
               memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+      volumes:
+        - name: config
+          configMap:
+            name: "temporal-worker-config"
+        - name: dynamic-config
+          configMap:
+            name: "temporal-dynamic-config"
+            items:
+            - key: dynamic_config.yaml
+              path: dynamic_config.yaml
+        - name: postgres-ca
+          secret:
+            items:
+            - key: ca.crt
+              path: ca.crt
+            secretName: agui-postgres-ca
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: worker
+                  app.kubernetes.io/name: temporal
+              topologyKey: kubernetes.io/hostname
+            weight: 100
 ---
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "temporal-dynamic-config"
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/part-of: temporal
+data:
+  dynamic_config.yaml: |-
+---
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: temporal-schema-setup
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: temporal
+  annotations:
+    "helm.sh/hook": pre-install
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": hook-succeeded,hook-failed
+spec:
+  backoffLimit: 100
+  template:
+    metadata:
+      name: temporal-schema-setup
+      labels:
+        app.kubernetes.io/name: temporal
+        helm.sh/chart: temporal-0.41.0
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/instance: temporal
+        app.kubernetes.io/version: 1.24.1
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: temporal
+    spec:
+      
+      restartPolicy: "OnFailure"
+      initContainers:
+          []
+      containers:
+        - name: default-schema
+          image: "temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0"
+          imagePullPolicy: IfNotPresent
+          command: ['temporal-sql-tool', 'setup-schema', '-v', '0.0']
+          volumeMounts:
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
+          env:
+            - name: SQL_PLUGIN
+              value: postgres12
+            - name: SQL_HOST
+              value: agui-postgres-rw
+            - name: SQL_PORT
+              value: "5432"
+            - name: SQL_DATABASE
+              value: temporal
+            - name: SQL_USER
+              value: temporal
+            - name: SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agui-postgres-credentials
+                  key: password
+            - name: SQL_TLS
+              value: "true"
+            - name: SQL_TLS_CA_FILE
+              value: /etc/temporal/certs/ca.crt
+            - name: SQL_TLS_SERVER_NAME
+              value: agui-postgres-rw
+            - name: SQL_TLS_DISABLE_HOST_VERIFICATION
+              value: "false"
+        - name: visibility-schema
+          image: "temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0"
+          imagePullPolicy: IfNotPresent
+          command: ['temporal-sql-tool', 'setup-schema', '-v', '0.0']
+          volumeMounts:
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
+          env:
+            - name: SQL_PLUGIN
+              value: postgres12
+            - name: SQL_HOST
+              value: agui-postgres-rw
+            - name: SQL_PORT
+              value: "5432"
+            - name: SQL_DATABASE
+              value: temporal_visibility
+            - name: SQL_USER
+              value: temporal
+            - name: SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agui-postgres-credentials
+                  key: password
+            - name: SQL_TLS
+              value: "true"
+            - name: SQL_TLS_CA_FILE
+              value: /etc/temporal/certs/ca.crt
+            - name: SQL_TLS_SERVER_NAME
+              value: agui-postgres-rw
+            - name: SQL_TLS_DISABLE_HOST_VERIFICATION
+              value: "false"
+      volumes:
+        - name: postgres-ca
+          secret:
+            items:
+            - key: ca.crt
+              path: ca.crt
+            secretName: agui-postgres-ca
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: temporal-schema-update
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: temporal
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "1"
+    "helm.sh/hook-delete-policy": hook-succeeded,hook-failed
+spec:
+  backoffLimit: 100
+  template:
+    metadata:
+      name: temporal-schema-update
+      labels:
+        app.kubernetes.io/name: temporal
+        helm.sh/chart: temporal-0.41.0
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/instance: temporal
+        app.kubernetes.io/version: 1.24.1
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: temporal
+    spec:
+      
+      restartPolicy: "OnFailure"
+      initContainers:
+          []
+      containers:
+        - name: default-schema
+          image: "temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0"
+          imagePullPolicy: IfNotPresent
+          command: ['temporal-sql-tool', 'update-schema', '--schema-dir', '/etc/temporal/schema/postgresql/v12/temporal/versioned']
+          volumeMounts:
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
+          env:
+            - name: SQL_PLUGIN
+              value: postgres12
+            - name: SQL_HOST
+              value: agui-postgres-rw
+            - name: SQL_PORT
+              value: "5432"
+            - name: SQL_DATABASE
+              value: temporal
+            - name: SQL_USER
+              value: temporal
+            - name: SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agui-postgres-credentials
+                  key: password
+            - name: SQL_TLS
+              value: "true"
+            - name: SQL_TLS_CA_FILE
+              value: /etc/temporal/certs/ca.crt
+            - name: SQL_TLS_SERVER_NAME
+              value: agui-postgres-rw
+            - name: SQL_TLS_DISABLE_HOST_VERIFICATION
+              value: "false"
+        - name: visibility-schema
+          image: "temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0"
+          imagePullPolicy: IfNotPresent
+          command: ['temporal-sql-tool', 'update-schema', '--schema-dir', '/etc/temporal/schema/postgresql/v12/visibility/versioned']
+          volumeMounts:
+            - mountPath: /etc/temporal/certs
+              name: postgres-ca
+              readOnly: true
+          env:
+            - name: SQL_PLUGIN
+              value: postgres12
+            - name: SQL_HOST
+              value: agui-postgres-rw
+            - name: SQL_PORT
+              value: "5432"
+            - name: SQL_DATABASE
+              value: temporal_visibility
+            - name: SQL_USER
+              value: temporal
+            - name: SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agui-postgres-credentials
+                  key: password
+            - name: SQL_TLS
+              value: "true"
+            - name: SQL_TLS_CA_FILE
+              value: /etc/temporal/certs/ca.crt
+            - name: SQL_TLS_SERVER_NAME
+              value: agui-postgres-rw
+            - name: SQL_TLS_DISABLE_HOST_VERIFICATION
+              value: "false"
+      volumes:
+        - name: postgres-ca
+          secret:
+            items:
+            - key: ca.crt
+              path: ca.crt
+            secretName: agui-postgres-ca
+---
+---
+---
+---
+---
+---
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-frontend
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: temporal
+spec:
+  type: ClusterIP
+  ports:
+    - port: 7233
+      targetPort: rpc
+      protocol: TCP
+      name: grpc-rpc
+  selector:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/component: frontend
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-frontend-headless
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: temporal
+    app.kubernetes.io/headless: 'true'
+    prometheus.io/job: temporal-frontend
+    prometheus.io/scrape: 'true'
+    prometheus.io/scheme: http
+    prometheus.io/port: "9090"
+
+  annotations:
+    # Use this annotation in addition to the actual field below because the
+    # annotation will stop being respected soon but the field is broken in
+    # some versions of Kubernetes:
+    # https://github.com/kubernetes/kubernetes/issues/58662
+    service.alpha.kubernetes.io/tolerate-unready-endpoints: "true"
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - port: 7233
+      targetPort: rpc
+      protocol: TCP
+      name: grpc-rpc
+    - port: 9090
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/component: frontend
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-matching-headless
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/component: matching
+    app.kubernetes.io/part-of: temporal
+    app.kubernetes.io/headless: 'true'
+    prometheus.io/job: temporal-matching
+    prometheus.io/scrape: 'true'
+    prometheus.io/scheme: http
+    prometheus.io/port: "9090"
+
+  annotations:
+    # Use this annotation in addition to the actual field below because the
+    # annotation will stop being respected soon but the field is broken in
+    # some versions of Kubernetes:
+    # https://github.com/kubernetes/kubernetes/issues/58662
+    service.alpha.kubernetes.io/tolerate-unready-endpoints: "true"
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - port: 7235
+      targetPort: rpc
+      protocol: TCP
+      name: grpc-rpc
+    - port: 9090
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/component: matching
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-history-headless
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/component: history
+    app.kubernetes.io/part-of: temporal
+    app.kubernetes.io/headless: 'true'
+    prometheus.io/job: temporal-history
+    prometheus.io/scrape: 'true'
+    prometheus.io/scheme: http
+    prometheus.io/port: "9090"
+
+  annotations:
+    # Use this annotation in addition to the actual field below because the
+    # annotation will stop being respected soon but the field is broken in
+    # some versions of Kubernetes:
+    # https://github.com/kubernetes/kubernetes/issues/58662
+    service.alpha.kubernetes.io/tolerate-unready-endpoints: "true"
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - port: 7234
+      targetPort: rpc
+      protocol: TCP
+      name: grpc-rpc
+    - port: 9090
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/component: history
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-worker-headless
+  labels:
+    app.kubernetes.io/name: temporal
+    helm.sh/chart: temporal-0.41.0
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/version: 1.24.1
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: temporal
+    app.kubernetes.io/headless: 'true'
+    prometheus.io/job: temporal-worker
+    prometheus.io/scrape: 'true'
+    prometheus.io/scheme: http
+    prometheus.io/port: "9090"
+
+  annotations:
+    # Use this annotation in addition to the actual field below because the
+    # annotation will stop being respected soon but the field is broken in
+    # some versions of Kubernetes:
+    # https://github.com/kubernetes/kubernetes/issues/58662
+    service.alpha.kubernetes.io/tolerate-unready-endpoints: "true"
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - port: 7239
+      targetPort: rpc
+      protocol: TCP
+      name: grpc-rpc
+    - port: 9090
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/name: temporal
+    app.kubernetes.io/instance: temporal
+    app.kubernetes.io/component: worker
+
 # ============================================================
 # AG UI Harness - HA Overlay
 # ============================================================
 # Appended from agui-ha.yaml - edit that file instead
 # ============================================================
-
 # ============================================================
 # AG UI Harness - HA Overlay
 # ============================================================
@@ -760,8 +1521,8 @@ spec:
               value: "1024"
           resources:
             requests:
-              cpu: 250m
-              memory: 256Mi
+              cpu: 50m
+              memory: 64Mi
             limits:
               cpu: 1000m
               memory: 512Mi
@@ -854,8 +1615,8 @@ spec:
             periodSeconds: 10
           resources:
             requests:
-              cpu: 250m
-              memory: 256Mi
+              cpu: 50m
+              memory: 64Mi
             limits:
               cpu: 1000m
               memory: 512Mi
@@ -980,12 +1741,20 @@ spec:
         - port: 4000
           protocol: TCP
     - to:
-      - namespaceSelector:
-          matchLabels:
-            kubernetes.io/metadata.name: kube-system
-        podSelector:
-          matchLabels:
-            k8s-app: kube-dns
+      - ipBlock: {cidr: 10.0.0.0/8}
+      - ipBlock: {cidr: 172.16.0.0/12}
+      - ipBlock: {cidr: 192.168.0.0/16}
+      - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
         - port: 53
           protocol: UDP
@@ -1038,6 +1807,14 @@ spec:
       - podSelector:
           matchLabels:
             app: agui-harness-runner
+    - to:
+      - ipBlock: {cidr: 10.0.0.0/8}
+      - ipBlock: {cidr: 172.16.0.0/12}
+      - ipBlock: {cidr: 192.168.0.0/16}
+      - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
     - to:
       - namespaceSelector:
           matchLabels:
