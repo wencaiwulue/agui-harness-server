@@ -11,6 +11,7 @@ from agui_harness.temporal.cron import (
     ensure_thread_workflow,
     next_cron_time,
 )
+from agui_harness.temporal.requests import normalize_workspace_id
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 
@@ -104,7 +105,7 @@ async def create_schedule(body: dict, request: Request):
         "user_id": user_id,
         "thread_id": thread_id,
         "engine": thread.engine.value,
-        "workspace": thread.workspace_id,
+        "workspace": normalize_workspace_id(thread.workspace_id),
         "model": thread.model,
         "payload": {
             "request": prompt,

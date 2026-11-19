@@ -4,6 +4,26 @@ import json
 from typing import Any
 
 
+def normalize_workspace_id(workspace_id: str) -> str:
+    """Normalize a workspace ID for use in forwardedProps.workspace.
+
+    For composite production IDs like "alice:default", extracts the name part "default".
+    For legacy plain IDs like "default", returns them unchanged.
+
+    Preserves:
+    - Tenant isolation (composite IDs are only created internally for tenant isolation)
+    - Engine/model constraints
+
+    Returns:
+        Normalized workspace name safe for API validation.
+    """
+    if ":" in workspace_id:
+        # Extract the name part from composite ID like "alice:default"
+        return workspace_id.split(":", 1)[1]
+    # Return legacy plain IDs unchanged
+    return workspace_id
+
+
 def normalize_to_run_agent_input(
     prompt: str,
     thread_id: str,
@@ -29,7 +49,7 @@ def normalize_to_run_agent_input(
             {"role": "user", "content": prompt}
         ],
         "forwardedProps": {
-            "workspace": workspace,
+            "workspace": normalize_workspace_id(workspace),
             "engine": engine,
             "model": model
         }
