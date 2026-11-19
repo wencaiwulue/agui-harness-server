@@ -102,12 +102,14 @@ class AgentThreadWorkflow:
                         execute_turn,
                         event,
                         start_to_close_timeout=timedelta(hours=1),
+                        heartbeat_timeout=timedelta(seconds=10),
                         retry_policy=RetryPolicy(
                             maximum_attempts=0,
                             non_retryable_error_types=[
                                 "InvalidEventType",
                                 "RUN_ID_CONFLICT",
                                 "INVALID_ENGINE",
+                                "INVALID_MODEL",
                                 "INVALID_MODEL",
                                 "FORBIDDEN",
                                 "ENGINE_MISMATCH",

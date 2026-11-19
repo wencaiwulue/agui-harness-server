@@ -420,6 +420,10 @@ async def wait_for_terminal_state(
         except Exception as e:
             last_error = f"Error polling events: {type(e).__name__}"
             await asyncio.sleep(1)
+        else:
+            # Stream reached EOF normally without exception - add bounded backoff to avoid reconnect storm
+            if time.time() < deadline:
+                await asyncio.sleep(0.5)
 
     return None, last_error or f"Timed out after {timeout_seconds}s waiting for terminal state"
 
