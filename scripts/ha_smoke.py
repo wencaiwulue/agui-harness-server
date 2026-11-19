@@ -299,7 +299,11 @@ def cnpg_failover(
 
     # Fall back to deleting primary pod if cnpg plugin not available
     logger.info("cnpg plugin not available, falling back to deleting primary pod")
-    pods = get_pods_by_label(f"cnpg.io/cluster={cluster_name},cnpg.io/role=primary", namespace)
+    # Try instanceRole first (current CNPG 1.30+), then role for backward compatibility
+    pods = get_pods_by_label(f"cnpg.io/cluster={cluster_name},cnpg.io/instanceRole=primary", namespace)
+    if not pods:
+        logger.info("No pods found with cnpg.io/instanceRole=primary, trying cnpg.io/role=primary")
+        pods = get_pods_by_label(f"cnpg.io/cluster={cluster_name},cnpg.io/role=primary", namespace)
     if pods:
         return delete_pods(pods, namespace, wait=False)
     return False
