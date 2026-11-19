@@ -42,6 +42,7 @@ Configuration uses the `AH_` prefix:
 | `AH_TEMPORAL_NAMESPACE` | `default` | Temporal namespace |
 | `AH_TEMPORAL_TASK_QUEUE` | `agui-harness` | Temporal task queue |
 | `AH_EMBEDDING_DIMENSIONS` | 1024 | Vector embedding dimensions for memory |
+| `AH_WEBHOOK_SOURCES` | `{}` | Webhook source configuration (JSON object) |
 
 The supplied `deploy/litellm-config.yaml` maps:
 - `claude-default` to `deepseek/deepseek-chat` through Anthropic `/v1/messages`.
@@ -257,11 +258,30 @@ SELECT
   - When enabled, workflows handle execution rather than the in-memory driver
   - When disabled, falls back to the original single-node behavior
 
-### Webhook Source Hash Configuration
+### Webhook Source Configuration
 
-Webhook ingest uses source + source_event_id uniqueness for idempotency. Configure the webhook sender to include:
-- `source`: Identifier for the sending system (e.g., "github", "slack", "cron")
+Webhook ingest uses source + source_event_id uniqueness for idempotency. Configure webhook sources via `AH_WEBHOOK_SOURCES` (JSON object):
+
+```json
+{
+  "my_source": {
+    "token_hash": "sha256_hex_of_bearer_token",
+    "user_id": "user_id_to_associate_with_webhooks",
+    "thread_id": "thread_id_to_use_for_webhook_initiated_runs"
+  }
+}
+```
+
+Configure the webhook sender to include:
+- `source`: Identifier for the sending system (must match a key in `AH_WEBHOOK_SOURCES`, e.g., "github", "slack", "cron")
 - `source_event_id`: Deterministic, unique ID for the event (e.g., GitHub delivery GUID, cron timestamp)
+
+**Never store raw bearer tokens in configuration** — only store SHA-256 hex hashes of tokens. Use `agui_harness.store.webhook_sources.token_hash()` to generate a valid hash:
+
+```python
+from agui_harness.store.webhook_sources import token_hash
+print(token_hash("my_actual_bearer_token"))
+```
 
 ### Follow-up & Cron Behavior
 

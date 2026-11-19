@@ -63,8 +63,13 @@ def create_app(
     app.state.recovery = recovery
     app.state.settings = settings
 
-    # Set up webhook sources (empty by default)
-    app.state.webhook_sources = webhook_sources if webhook_sources is not None else {}
+    # Set up webhook sources
+    if webhook_sources is not None:
+        # Use explicit injection for tests
+        app.state.webhook_sources = webhook_sources
+    else:
+        # Production mode: use settings
+        app.state.webhook_sources = settings.webhook_sources
 
     # Set up inbox store if store is available
     if runs and hasattr(runs, 'store'):
