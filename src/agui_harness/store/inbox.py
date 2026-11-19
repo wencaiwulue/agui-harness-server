@@ -352,7 +352,12 @@ class InboxStore:
         On unique constraint violation, returns the existing event with duplicate=True.
         """
         event_id = uuid.uuid4().hex
-        run_id = uuid.uuid4().hex
+
+        # Determine run_id: use normalized_request.runId if present, otherwise generate
+        if normalized_request is not None and isinstance(normalized_request, dict) and "runId" in normalized_request:
+            run_id = normalized_request["runId"]
+        else:
+            run_id = uuid.uuid4().hex
 
         # Build the normalized request if not provided
         if normalized_request is None:

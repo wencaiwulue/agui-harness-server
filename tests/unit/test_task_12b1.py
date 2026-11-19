@@ -647,5 +647,90 @@ def test_postgres_migration_has_column_addition_logic():
 
 
 # =============================================================================
+# Webhook run_id persistence fix test
+# =============================================================================
+
+@pytest.mark.asyncio
+async def test_create_webhook_event_uses_run_id_from_normalized_request():
+    """When normalized_request contains runId, use that as inbox run_id."""
+    store = SQLiteStore("sqlite+aiosqlite:///:memory:")
+    await store.migrate()
+    inbox = InboxStore(store)
+
+    # Create a thread first
+    await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
+
+    # Create a normalized_request with runId
+    normalized_request = {
+        "threadId": "t1",
+        "runId": "fixed-run-id-123",
+        "prompt": "test prompt"
+    }
+
+    # Create webhook event with normalized_request
+    event, duplicate = await inbox.create_webhook_event(
+        source="github",
+        user_id="alice",
+        thread_id="t1",
+        source_event_id="test-evt-1",
+        request_hash="hash-1",
+        prompt="test prompt",
+        normalized_request=normalized_request
+    )
+
+    assert duplicate is False
+
+    # Verify the inbox run_id matches normalized_request.runId
+    assert event["run_id"] == "fixed-run-id-123"
+
+    # Verify the payload_json.request.runId also matches
+    assert event["payload_json"]["request"]["runId"] == "fixed-run-id-123"
+
+    # Test duplicate handling
+    event2, duplicate2 = await inbox.create_webhook_event(
+        source="github",
+        user_id="alice",
+        thread_id="t1",
+        source_event_id="test-evt-1",
+        request_hash="hash-1",
+        prompt="test prompt",
+        normalized_request=normalized_request
+    )
+
+    assert duplicate2 is True
+    assert event2["run_id"] == "fixed-run-id-123"
+    assert event2["payload_json"]["request"]["runId"] == "fixed-run-id-123"
+
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_create_webhook_event_generates_run_id_when_not_in_normalized_request():
+    """When normalized_request doesn't have runId, generate a new one (backward compatibility)."""
+    store = SQLiteStore("sqlite+aiosqlite:///:memory:")
+    await store.migrate()
+    inbox = InboxStore(store)
+
+    # Create a thread first
+    await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
+
+    # Create webhook event without normalized_request
+    event, duplicate = await inbox.create_webhook_event(
+        source="github",
+        user_id="alice",
+        thread_id="t1",
+        source_event_id="test-evt-2",
+        request_hash="hash-2",
+        prompt="test prompt 2"
+    )
+
+    assert duplicate is False
+    assert event["run_id"] is not None
+    assert len(event["run_id"]) > 0
+
+    await store.close()
+
+
+# =============================================================================
 # All tests pass
 # =============================================================================
