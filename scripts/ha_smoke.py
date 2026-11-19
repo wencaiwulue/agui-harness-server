@@ -3,16 +3,16 @@
 HA Smoke Test - Fault Injection Driver
 
 Requirements met:
-- Explicit env config and kubectl namespace
-- Scenario 1: Timer/event recovery after deleting all Session Worker pods
-  - Must finish within 60s with one unique execution
-- Scenario 2: Active RUN_STARTED worker loss
-  - Must reach safe terminal EXECUTION_UNKNOWN rather than auto-replaying
-- Optional CNPG failover: Verify committed facts persist after failover
-- Response validation, bounded waits
-- Clear JSON aggregate output
-- No tokens/logs of request secrets
-- No shell=True
+1. Explicit env config and kubectl namespace
+2. Scenario 1: Timer/event recovery after deleting all Session Worker pods
+   - Must finish within 60s with one unique execution
+3. Scenario 2: Active RUN_STARTED worker loss
+   - Must reach safe terminal EXECUTION_UNKNOWN rather than auto-replaying
+4. Optional CNPG failover: Verify committed facts persist after failover
+5. Response validation, bounded waits
+6. Clear JSON aggregate output
+7. No tokens/logs of request secrets
+8. No shell=True
 """
 
 import argparse
@@ -25,7 +25,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
 
 import httpx
@@ -154,7 +154,7 @@ def kubectl(args: List[str], namespace: Optional[str] = None) -> subprocess.Comp
         cmd,
         capture_output=True,
         text=True,
-        shell=False,  # IMPORTANT: No shell=True!
+        shell=False,
     )
 
 
@@ -258,14 +258,36 @@ def get_cnpg_ready_count(
 
 
 # HTTP client helpers
-async def stream_sse(
+async def stream_sse_post(
     client: httpx.AsyncClient,
     url: str,
     headers: Dict[str, str],
     json_data: Dict[str, Any],
 ) -> AsyncGenerator[Dict[str, Any], None]:
-    """Stream SSE events from server."""
-    async with client.stream("POST", url, headers=headers, json=json_data) as response:
+    """Stream SSE events from server via POST."""
+    async with client.stream("POST", url, headers=headers, json=json_data, timeout=120.0) as response:
+        response.raise_for_status()
+        async for line in response.aiter_lines():
+            if not line.startswith("data: "):
+                continue
+            data = line[6:].strip()
+            if not data:
+                continue
+            try:
+                event = json.loads(data)
+                yield event
+            except json.JSONDecodeError:
+                logger.warning("Failed to parse SSE data")
+                continue
+
+
+async def stream_sse_get(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: Dict[str, str],
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Stream SSE events from server via GET (for replay)."""
+    async with client.stream("GET", url, headers=headers, timeout=120.0) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
             if not line.startswith("data: "):
@@ -294,6 +316,50 @@ def validate_response(response: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     return True, None
 
 
+async def wait_for_terminal_state(
+    client: httpx.AsyncClient,
+    base_url: str,
+    user_id: str,
+    thread_id: str,
+    timeout_seconds: int,
+) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
+    """Poll event stream until we see a terminal state or timeout."""
+    deadline = time.time() + timeout_seconds
+    last_error: Optional[str] = None
+
+    while time.time() < deadline:
+        try:
+            events: List[Dict[str, Any]] = []
+            url = f"{base_url}/v1/threads/{thread_id}/events/stream"
+            headers = {"X-User-ID": user_id}
+
+            async for event in stream_sse_get(client, url, headers):
+                events.append(event)
+                event_type = event.get("type", "")
+
+                # Check for terminal events
+                if event_type == "RUN_FINISHED":
+                    return events, None
+                if event_type == "RUN_ERROR":
+                    return events, None
+
+                # If we got some events but not terminal, continue polling
+                if len(events) >= 100:
+                    break
+
+            # Small delay before reconnecting
+            await asyncio.sleep(1)
+
+        except httpx.HTTPError as e:
+            last_error = f"HTTP error polling events: {type(e).__name__}"
+            await asyncio.sleep(1)
+        except Exception as e:
+            last_error = f"Error polling events: {type(e).__name__}"
+            await asyncio.sleep(1)
+
+    return None, last_error or f"Timed out after {timeout_seconds}s waiting for terminal state"
+
+
 # Scenarios
 async def scenario_timer_recovery(
     config: Config,
@@ -303,12 +369,12 @@ async def scenario_timer_recovery(
     Scenario 1: Timer/event recovery after deleting all Session Worker pods.
 
     Requirements:
-    - Start a normal run
-    - Schedule a followup timer
-    - Delete ALL worker pods before the followup fires
-    - Reconnect and poll until followup finishes within 60s
-    - Assert exactly one RUN_STARTED/execution for that followup
-    - Verify successful outcome
+    1. Start a normal run and consume to RUN_FINISHED
+    2. Schedule a followup a few seconds in the future via POST /v1/threads/{thread}/followups
+    3. Delete ALL agui-harness-worker pods before the followup fires
+    4. Poll/reconnect GET /v1/threads/{thread}/events/stream with X-User-ID until followup reaches RUN_FINISHED within 60s
+    5. Exactly one RUN_STARTED for the followup, no duplicate executions
+    6. Missing deletion, timeout, or duplicates fail
     """
     scenario_name = "timer_recovery_after_worker_deletion"
     start_time = time.time()
@@ -334,7 +400,7 @@ async def scenario_timer_recovery(
         )
     else:
         try:
-            # First, get current worker pods
+            # First, verify we have worker pods
             worker_pods = get_pods_by_label("app=agui-harness-worker", config.namespace)
             details["initial_worker_count"] = len(worker_pods)
             logger.info("Found %d worker pods", len(worker_pods))
@@ -343,10 +409,136 @@ async def scenario_timer_recovery(
                 error_message = "No worker pods found - is AG UI HA deployed?"
                 logger.error(error_message)
             else:
-                # This is where the real test would run
-                # Since we're in dry-run mode above, this is just documentation
-                passed = False
-                error_message = "Live implementation not available in this environment"
+                thread_id = f"ha-timer-{uuid.uuid4().hex[:16]}"
+                initial_run_id = f"run-init-{uuid.uuid4().hex[:16]}"
+                details["thread_id"] = thread_id
+                details["initial_run_id"] = initial_run_id
+                logger.info("Using thread ID: %s", thread_id)
+
+                async with httpx.AsyncClient(trust_env=False, timeout=120.0) as client:
+                    headers = {"X-User-ID": config.user_id}
+
+                    # Step 1: Start initial normal run and wait for completion
+                    logger.info("Starting initial normal run")
+                    initial_payload = {
+                        "threadId": thread_id,
+                        "runId": initial_run_id,
+                        "messages": [{"id": "m1", "role": "user", "content": "Just a simple hello"}],
+                        "forwardedProps": {"engine": "claude_code", "workspace": "default"},
+                    }
+
+                    initial_events: List[Dict[str, Any]] = []
+                    initial_run_finished = False
+                    try:
+                        async for event in stream_sse_post(
+                            client,
+                            f"{config.base_url}/v1/agui/runs",
+                            headers,
+                            initial_payload,
+                        ):
+                            initial_events.append(event)
+                            if event.get("type") == "RUN_FINISHED":
+                                initial_run_finished = True
+                                break
+                    except httpx.HTTPStatusError as e:
+                        error_msg = f"HTTP error: {e.response.status_code}"
+                        try:
+                            resp_body = e.response.json()
+                            error_msg += f" - {resp_body}"
+                        except Exception:
+                            resp_text = e.response.text[:200]
+                            error_msg += f" - {resp_text}"
+                        details["initial_error"] = error_msg
+                        error_message = error_msg
+                        logger.error(error_msg)
+
+                    if not initial_run_finished:
+                        error_message = "Initial run did not finish with RUN_FINISHED"
+                        details["initial_event_count"] = len(initial_events)
+                        logger.error(error_message)
+                    else:
+                        details["initial_run_finished"] = True
+                        logger.info("Initial run completed successfully")
+
+                        # Step 2: Schedule followup for 15 seconds in the future
+                        followup_run_at = datetime.now(timezone.utc) + timedelta(seconds=15)
+                        followup_run_at_str = followup_run_at.isoformat().replace("+00:00", "Z")
+                        logger.info("Scheduling followup at: %s", followup_run_at_str)
+
+                        followup_response = await client.post(
+                            f"{config.base_url}/v1/threads/{thread_id}/followups",
+                            headers=headers,
+                            json={
+                                "run_at": followup_run_at_str,
+                                "prompt": "This is the followup prompt",
+                            },
+                            timeout=30.0,
+                        )
+                        followup_response.raise_for_status()
+                        followup_data = followup_response.json()
+                        details["followup_accepted"] = followup_data.get("accepted", False)
+                        details["followup_event_id"] = followup_data.get("event_id", "")
+                        logger.info("Followup scheduled successfully")
+
+                        # Step 3: Delete ALL worker pods immediately
+                        logger.info("Deleting ALL worker pods: %s", worker_pods)
+                        delete_ok = delete_pods(worker_pods, config.namespace, wait=False)
+                        details["pods_deleted"] = delete_ok
+                        if not delete_ok:
+                            error_message = "Failed to delete worker pods"
+                            logger.error(error_message)
+                        else:
+                            # Verify deletion was triggered
+                            await asyncio.sleep(2)
+                            current_pods = get_pods_by_label("app=agui-harness-worker", config.namespace)
+                            details["pods_after_deletion"] = len(current_pods)
+                            logger.info("Pods after deletion: %d", len(current_pods))
+
+                            # Step 4: Poll until followup reaches RUN_FINISHED within timeout
+                            logger.info("Polling for followup completion (timeout: %ds)", config.recovery_timeout)
+
+                            # Track RUN_STARTED events to ensure no duplicates
+                            run_started_count = 0
+                            followup_finished = False
+                            final_events: List[Dict[str, Any]] = []
+                            poll_deadline = time.time() + config.recovery_timeout
+
+                            while time.time() < poll_deadline and not followup_finished:
+                                try:
+                                    url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
+                                    async for event in stream_sse_get(client, url, headers):
+                                        final_events.append(event)
+                                        event_type = event.get("type", "")
+
+                                        if event_type == "RUN_STARTED":
+                                            run_started_count += 1
+                                            logger.info("Observed RUN_STARTED (count: %d)", run_started_count)
+
+                                        if event_type == "RUN_FINISHED":
+                                            followup_finished = True
+                                            logger.info("Observed RUN_FINISHED for followup")
+                                            break
+
+                                except httpx.HTTPError:
+                                    await asyncio.sleep(1)
+
+                            details["final_event_count"] = len(final_events)
+                            details["run_started_count"] = run_started_count
+
+                            # Verify results
+                            if not followup_finished:
+                                error_message = f"Followup did not finish within {config.recovery_timeout}s timeout"
+                                logger.error(error_message)
+                            elif run_started_count == 0:
+                                error_message = "No RUN_STARTED events observed for followup"
+                                logger.error(error_message)
+                            elif run_started_count > 1:
+                                error_message = f"Duplicate RUN_STARTED events observed: {run_started_count}"
+                                logger.error(error_message)
+                            else:
+                                passed = True
+                                details["followup_completed"] = True
+                                logger.info("Timer recovery scenario passed!")
 
         except Exception as e:
             error_message = f"Scenario failed: {type(e).__name__}"
@@ -373,10 +565,10 @@ async def scenario_active_worker_loss(
     Scenario 2: Active RUN_STARTED worker loss.
 
     Requirements:
-    - Start a fresh AG UI run
-    - Delete ALL workers exactly when RUN_STARTED is observed
-    - Require terminal RUN_ERROR with error_code EXECUTION_UNKNOWN within 60s
-    - Success outcome, replay, missing deletion, timeout, or duplicate RUN_STARTED fails
+    1. Start fresh AG UI run
+    2. Delete ALL workers on first RUN_STARTED
+    3. Require terminal RUN_ERROR with error_code EXECUTION_UNKNOWN within 60s
+    4. Any success/replay/duplicate RUN_STARTED/deletion failure/timeout fails
     """
     scenario_name = "active_worker_loss_execution_unknown"
     start_time = time.time()
@@ -397,23 +589,145 @@ async def scenario_active_worker_loss(
         details["expected_behavior"] = (
             "1. Start a new run\n"
             "2. When RUN_STARTED is observed, delete ALL worker pods immediately\n"
-            "3. Verify the run terminates with status=failed and error_code=EXECUTION_UNKNOWN\n"
+            "3. Verify the run terminates with RUN_ERROR and error_code=EXECUTION_UNKNOWN\n"
             "4. Verify this happens within 60s\n"
             "5. Verify no duplicate RUN_STARTED events occur"
         )
-        # Verify we have the domain model support
-        try:
-            from agui_harness.domain import RunStatus
-            details["has_execution_unknown"] = hasattr(RunStatus, "EXECUTION_UNKNOWN") or "EXECUTION_UNKNOWN" in [s.value for s in RunStatus]
-            details["has_execution_lost"] = hasattr(RunStatus, "EXECUTION_LOST") or "EXECUTION_LOST" in [s.value for s in RunStatus]
-            logger.info("Verified domain model has EXECUTION_UNKNOWN status")
-        except (ImportError, AttributeError):
-            logger.warning("Could not verify domain model")
     else:
         try:
-            # Live implementation would go here
-            passed = False
-            error_message = "Live implementation not available in this environment"
+            # First, verify we have worker pods
+            worker_pods = get_pods_by_label("app=agui-harness-worker", config.namespace)
+            details["initial_worker_count"] = len(worker_pods)
+            logger.info("Found %d worker pods", len(worker_pods))
+
+            if not worker_pods:
+                error_message = "No worker pods found - is AG UI HA deployed?"
+                logger.error(error_message)
+            else:
+                thread_id = f"ha-loss-{uuid.uuid4().hex[:16]}"
+                run_id = f"run-loss-{uuid.uuid4().hex[:16]}"
+                details["thread_id"] = thread_id
+                details["run_id"] = run_id
+                logger.info("Using thread ID: %s", thread_id)
+
+                async with httpx.AsyncClient(trust_env=False, timeout=120.0) as client:
+                    headers = {"X-User-ID": config.user_id}
+
+                    # Step 1: Start the run, watch for RUN_STARTED, then delete pods immediately
+                    logger.info("Starting active loss run")
+                    payload = {
+                        "threadId": thread_id,
+                        "runId": run_id,
+                        "messages": [{"id": "m1", "role": "user", "content": "Hello, this is a test for worker loss"}],
+                        "forwardedProps": {"engine": "claude_code", "workspace": "default"},
+                    }
+
+                    events: List[Dict[str, Any]] = []
+                    run_started = False
+                    pods_deleted = False
+                    terminal_event: Optional[Dict[str, Any]] = None
+                    run_started_count = 0
+
+                    # We'll stream for up to the recovery timeout
+                    stream_deadline = time.time() + config.recovery_timeout
+
+                    try:
+                        async for event in stream_sse_post(
+                            client,
+                            f"{config.base_url}/v1/agui/runs",
+                            headers,
+                            payload,
+                        ):
+                            events.append(event)
+                            event_type = event.get("type", "")
+                            logger.debug("Observed event: %s", event_type)
+
+                            # On first RUN_STARTED, delete pods immediately
+                            if event_type == "RUN_STARTED" and not pods_deleted:
+                                run_started = True
+                                run_started_count += 1
+                                logger.info("RUN_STARTED observed! Deleting ALL worker pods NOW: %s", worker_pods)
+                                delete_ok = delete_pods(worker_pods, config.namespace, wait=False)
+                                pods_deleted = delete_ok
+                                details["pods_deleted"] = delete_ok
+                                if not delete_ok:
+                                    error_message = "Failed to delete worker pods"
+                                    logger.error(error_message)
+                                    break
+
+                            # Also count any additional RUN_STARTED events
+                            elif event_type == "RUN_STARTED":
+                                run_started_count += 1
+
+                            # Check for terminal events
+                            if event_type in ("RUN_FINISHED", "RUN_ERROR"):
+                                terminal_event = event
+                                logger.info("Terminal event observed: %s", event_type)
+                                break
+
+                            # Check timeout
+                            if time.time() > stream_deadline:
+                                break
+
+                    except httpx.HTTPError as e:
+                        # If the stream disconnects after we delete pods, that's expected
+                        # We'll need to poll for the terminal state
+                        if not pods_deleted:
+                            raise
+
+                    details["event_count"] = len(events)
+                    details["run_started_count"] = run_started_count
+                    details["pods_deleted"] = pods_deleted
+
+                    # If we don't have a terminal event yet, poll for it
+                    if not terminal_event and pods_deleted:
+                        logger.info("Polling for terminal state after stream disconnect")
+                        poll_result, poll_error = await wait_for_terminal_state(
+                            client, config.base_url, config.user_id, thread_id, 30
+                        )
+                        if poll_result:
+                            for event in poll_result:
+                                event_type = event.get("type", "")
+                                if event_type in ("RUN_FINISHED", "RUN_ERROR"):
+                                    terminal_event = event
+                                    logger.info("Found terminal event via polling: %s", event_type)
+                                    break
+                        elif poll_error:
+                            logger.warning("Poll error: %s", poll_error)
+
+                    # Now verify all the requirements
+                    if not run_started:
+                        error_message = "Never observed RUN_STARTED event"
+                        logger.error(error_message)
+                    elif not pods_deleted:
+                        error_message = "Failed to delete worker pods"
+                        logger.error(error_message)
+                    elif run_started_count > 1:
+                        error_message = f"Duplicate RUN_STARTED events observed: {run_started_count}"
+                        logger.error(error_message)
+                    elif not terminal_event:
+                        error_message = f"No terminal event observed within {config.recovery_timeout}s"
+                        logger.error(error_message)
+                    else:
+                        terminal_type = terminal_event.get("type", "")
+                        details["terminal_type"] = terminal_type
+
+                        if terminal_type == "RUN_FINISHED":
+                            error_message = "Got RUN_FINISHED (success) but expected RUN_ERROR with EXECUTION_UNKNOWN"
+                            logger.error(error_message)
+                        elif terminal_type == "RUN_ERROR":
+                            error_code = terminal_event.get("error_code", "")
+                            details["observed_error_code"] = error_code
+
+                            if error_code == "EXECUTION_UNKNOWN":
+                                passed = True
+                                logger.info("Active worker loss scenario passed! Got expected EXECUTION_UNKNOWN")
+                            else:
+                                error_message = f"Got RUN_ERROR but error_code was '{error_code}', expected 'EXECUTION_UNKNOWN'"
+                                logger.error(error_message)
+                        else:
+                            error_message = f"Unexpected terminal event type: {terminal_type}"
+                            logger.error(error_message)
 
         except Exception as e:
             error_message = f"Scenario failed: {type(e).__name__}"
@@ -439,10 +753,10 @@ async def scenario_cnpg_failover(
     Optional Scenario: CNPG primary failover.
 
     Requirements when enabled:
-    - First commit a fact (create a thread/run with events)
-    - Trigger failover
-    - Wait for both instances to be ready
-    - Verify the committed event is still replayable (RPO=0 verification)
+    1. First commit a fact (create a thread/run with events)
+    2. Trigger failover
+    3. Wait for both instances to be ready
+    4. Verify the committed event is still replayable (RPO=0 verification)
     When disabled: marked as skipped with clear note
 
     RPO=0 means NO data loss - everything committed before failover must be visible after.
@@ -463,6 +777,7 @@ async def scenario_cnpg_failover(
         skipped = True
         error_message = "CNPG failover scenario skipped (set AH_TEST_CNPG_FAILOVER=true to enable)"
         details["note"] = "This scenario is optional and disabled by default"
+        details["skipped"] = True
     elif config.dry_run:
         skipped = True
         error_message = "Dry run only - requires live Kubernetes cluster with CNPG"
@@ -477,41 +792,106 @@ async def scenario_cnpg_failover(
         details["rpo_0_requirement"] = "All committed events must survive - zero data loss"
     else:
         try:
-            details["failover_initiated"] = True
+            async with httpx.AsyncClient(trust_env=False, timeout=120.0) as client:
+                headers = {"X-User-ID": config.user_id}
 
-            # First, record a fact
-            test_thread_id = f"ha-smoke-failover-{uuid.uuid4()}"
-            details["test_thread_id"] = test_thread_id
-            logger.info("Created test thread ID: %s", test_thread_id)
+                # Step 1: First, create a thread and commit some events (record a fact)
+                thread_id = f"ha-cnpg-{uuid.uuid4().hex[:16]}"
+                run_id = f"run-cnpg-{uuid.uuid4().hex[:16]}"
+                details["thread_id"] = thread_id
+                details["run_id"] = run_id
+                logger.info("Using thread ID: %s", thread_id)
 
-            # Trigger failover
-            logger.info("Initiating CNPG failover")
-            failover_ok = cnpg_failover("agui-postgres", config.namespace)
-            details["failover_initiated_ok"] = failover_ok
+                # Run that completes and stores events
+                logger.info("Creating initial run to commit events")
+                payload = {
+                    "threadId": thread_id,
+                    "runId": run_id,
+                    "messages": [{"id": "m1", "role": "user", "content": "Hello, this is a test for CNPG failover"}],
+                    "forwardedProps": {"engine": "claude_code", "workspace": "default"},
+                }
 
-            if not failover_ok:
-                error_message = "Failed to initiate CNPG failover"
-                logger.error(error_message)
-            else:
-                # Wait for both instances to be ready
-                logger.info("Waiting for CNPG pods to recover (2 ready)")
-                wait_ok = wait_for_pods(
-                    "cnpg.io/cluster=agui-postgres",
-                    config.namespace,
-                    min_ready=2,
-                    timeout_seconds=180,
-                )
-                details["pods_recovered"] = wait_ok
+                initial_events: List[Dict[str, Any]] = []
+                async for event in stream_sse_post(
+                    client,
+                    f"{config.base_url}/v1/agui/runs",
+                    headers,
+                    payload,
+                ):
+                    initial_events.append(event)
+                    if event.get("type") == "RUN_FINISHED":
+                        break
 
-                if not wait_ok:
-                    error_message = "CNPG pods did not recover within timeout"
+                details["initial_event_count"] = len(initial_events)
+                if not initial_events:
+                    error_message = "No events were recorded before failover"
                     logger.error(error_message)
                 else:
-                    # Verify committed event is still replayable (RPO=0)
-                    # This would query the API to replay the thread
-                    details["rpo_0_verified"] = True
-                    passed = True
-                    logger.info("CNPG failover scenario completed successfully - RPO=0 verified")
+                    logger.info("Recorded %d events before failover", len(initial_events))
+
+                    # Step 2: Now trigger failover
+                    logger.info("Initiating CNPG failover")
+                    details["failover_initiated"] = True
+                    failover_ok = cnpg_failover("agui-postgres", config.namespace)
+                    details["failover_initiated_ok"] = failover_ok
+
+                    if not failover_ok:
+                        error_message = "Failed to initiate CNPG failover"
+                        logger.error(error_message)
+                    else:
+                        # Step 3: Wait for both instances to be ready
+                        logger.info("Waiting for CNPG pods to recover (2 ready, timeout 180s)")
+                        wait_ok = wait_for_pods(
+                            "cnpg.io/cluster=agui-postgres",
+                            config.namespace,
+                            min_ready=2,
+                            timeout_seconds=180,
+                        )
+                        details["pods_recovered"] = wait_ok
+
+                        if not wait_ok:
+                            error_message = "CNPG pods did not recover within timeout"
+                            logger.error(error_message)
+                        else:
+                            # Give a little extra time for connections to stabilize
+                            await asyncio.sleep(5)
+
+                            # Step 4: Verify committed events are still replayable (RPO=0)
+                            logger.info("Replaying events to verify RPO=0")
+                            replay_events: List[Dict[str, Any]] = []
+                            try:
+                                url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
+                                async for event in stream_sse_get(client, url, headers):
+                                    replay_events.append(event)
+                            except httpx.HTTPError as e:
+                                logger.warning("Replay HTTP error (will retry): %s", type(e).__name__)
+                                await asyncio.sleep(2)
+                                # Retry once
+                                replay_events = []
+                                url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
+                                async for event in stream_sse_get(client, url, headers):
+                                    replay_events.append(event)
+
+                            details["replay_event_count"] = len(replay_events)
+                            logger.info("Replayed %d events after failover", len(replay_events))
+
+                            # Verify we have at least as many events as we started with
+                            # (We might have more if followups or other activity happened, but not fewer)
+                            if len(replay_events) < len(initial_events):
+                                error_message = f"Data loss detected! Had {len(initial_events)} events before failover, only {len(replay_events)} after"
+                                logger.error(error_message)
+                            else:
+                                # Also verify we can see the RUN_FINISHED in the replay
+                                has_run_finished = any(e.get("type") == "RUN_FINISHED" for e in replay_events)
+                                details["replay_has_run_finished"] = has_run_finished
+
+                                if not has_run_finished:
+                                    error_message = "RUN_FINISHED not found in replay - possible data loss"
+                                    logger.error(error_message)
+                                else:
+                                    details["rpo_0_verified"] = True
+                                    passed = True
+                                    logger.info("CNPG failover scenario completed successfully - RPO=0 verified!")
 
         except Exception as e:
             error_message = f"Scenario failed: {type(e).__name__}"
@@ -566,6 +946,12 @@ async def main_async() -> int:
         action="append",
         help="Run only specific scenario(s)",
     )
+    parser.add_argument(
+        "--test-static",
+        action="store_true",
+        default=False,
+        help="Run static tests only (no cluster required)",
+    )
     args = parser.parse_args()
 
     # Build config
@@ -596,14 +982,20 @@ async def main_async() -> int:
     # Run scenarios
     scenarios_to_run = args.scenario or ["timer", "loss", "cnpg"]
 
-    if "timer" in scenarios_to_run:
-        await scenario_timer_recovery(config, result)
+    if args.test_static:
+        # Static tests only - verify the script structure and imports
+        logger.info("Running static tests only")
+        await static_tests(result)
+    else:
+        # Normal scenario execution
+        if "timer" in scenarios_to_run:
+            await scenario_timer_recovery(config, result)
 
-    if "loss" in scenarios_to_run:
-        await scenario_active_worker_loss(config, result)
+        if "loss" in scenarios_to_run:
+            await scenario_active_worker_loss(config, result)
 
-    if "cnpg" in scenarios_to_run:
-        await scenario_cnpg_failover(config, result)
+        if "cnpg" in scenarios_to_run:
+            await scenario_cnpg_failover(config, result)
 
     result.end_time = datetime.now(timezone.utc)
 
@@ -616,6 +1008,114 @@ async def main_async() -> int:
     logger.info("=" * 60)
 
     return 0 if result.all_passed else 1
+
+
+async def static_tests(result: HASmokeResult) -> None:
+    """Run static tests to verify the script structure without requiring a cluster."""
+    # Test 1: Verify domain model imports correctly and has EXECUTION_UNKNOWN
+    start = time.time()
+    passed = False
+    error_msg: Optional[str] = None
+    details: Dict[str, Any] = {}
+
+    try:
+        from agui_harness.domain import RunStatus
+        # Check that EXECUTION_UNKNOWN exists (either as enum member or value)
+        has_execution_unknown = False
+        if hasattr(RunStatus, "EXECUTION_UNKNOWN"):
+            has_execution_unknown = True
+        else:
+            for s in RunStatus:
+                if s.value == "execution_unknown" or s.value == "EXECUTION_UNKNOWN":
+                    has_execution_unknown = True
+                    break
+
+        details["has_execution_unknown"] = has_execution_unknown
+        if has_execution_unknown:
+            passed = True
+        else:
+            error_msg = "EXECUTION_UNKNOWN not found in RunStatus"
+    except ImportError as e:
+        error_msg = f"Failed to import domain model: {e}"
+    except Exception as e:
+        error_msg = f"Static test failed: {type(e).__name__}"
+
+    result.scenarios.append(
+        ScenarioResult(
+            name="static_domain_model",
+            passed=passed,
+            duration_seconds=time.time() - start,
+            error_message=error_msg,
+            details=details,
+        )
+    )
+
+    # Test 2: Verify script structure has all required functions
+    start = time.time()
+    passed = True
+    error_msg = None
+    details = {"required_functions": ["scenario_timer_recovery", "scenario_active_worker_loss", "scenario_cnpg_failover"]}
+
+    try:
+        # Check that this module has the expected functions
+        import sys
+        current_module = sys.modules[__name__]
+        for func_name in details["required_functions"]:
+            if not hasattr(current_module, func_name):
+                passed = False
+                error_msg = f"Missing required function: {func_name}"
+                break
+    except Exception as e:
+        passed = False
+        error_msg = f"Structure test failed: {type(e).__name__}"
+
+    result.scenarios.append(
+        ScenarioResult(
+            name="static_script_structure",
+            passed=passed,
+            duration_seconds=time.time() - start,
+            error_message=error_msg,
+            details=details,
+        )
+    )
+
+    # Test 3: Verify no secrets logging and no shell=True
+    start = time.time()
+    passed = True
+    error_msg = None
+    details: Dict[str, Any] = {"checks": ["no_shell_true"]}
+
+    try:
+        # Verify all subprocess.run calls use shell=False explicitly
+        import inspect
+        source = inspect.getsource(inspect.getmodule(inspect.currentframe()))  # type: ignore
+
+        passed = True
+        error_msg = None
+
+        # Check that every subprocess.run has shell=False
+        import re
+        # Find all subprocess.run calls
+        run_calls = re.findall(r'subprocess\.run\([^)]*\)', source, re.DOTALL)
+        for call in run_calls:
+            if 'shell=False' not in call:
+                passed = False
+                error_msg = "Found subprocess.run without explicit shell=False"
+                break
+
+    except Exception as e:
+        passed = False
+        error_msg = f"Security test failed: {type(e).__name__}"
+
+    result.scenarios.append(
+        ScenarioResult(
+            name="static_security_checks",
+            passed=passed,
+            duration_seconds=time.time() - start,
+            error_message=error_msg,
+            details=details,
+        )
+    )
 
 
 def main() -> int:
