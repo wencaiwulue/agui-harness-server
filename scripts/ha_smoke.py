@@ -563,16 +563,16 @@ async def scenario_timer_recovery(
                                 error_message = "Timed out waiting for pods to be deleted"
                                 logger.error(error_message)
                             else:
-                                # Step 4: Poll until followup reaches RUN_FINISHED within timeout
+                                # Step 4: Poll until followup reaches RUN_FINISHED or RUN_ERROR within timeout
                                 logger.info("Polling for followup completion (timeout: %ds)", config.recovery_timeout)
 
                                 # Track DISTINCT non-initial run_ids with RUN_STARTED
                                 followup_run_started_run_ids: Set[str] = set()
-                                followup_run_finished = False
+                                followup_terminal_event: Optional[Dict[str, Any]] = None
                                 final_events: List[Dict[str, Any]] = []
                                 poll_deadline = time.time() + config.recovery_timeout
 
-                                while time.time() < poll_deadline and not followup_run_finished:
+                                while time.time() < poll_deadline and followup_terminal_event is None:
                                     try:
                                         url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
                                         async with asyncio.timeout(min(10, poll_deadline - time.time())):
@@ -590,12 +590,12 @@ async def scenario_timer_recovery(
                                                     logger.info("Observed RUN_STARTED for followup (run_id: %s, distinct so far: %d)",
                                                               event_run_id, len(followup_run_started_run_ids))
 
-                                                if event_type == "RUN_FINISHED":
-                                                    # Verify this is from the followup, not initial
-                                                    if event_run_id != initial_run_id:
-                                                        followup_run_finished = True
-                                                        logger.info("Observed RUN_FINISHED for followup (run_id: %s)",
-                                                                  event_run_id)
+                                                if event_type in ("RUN_FINISHED", "RUN_ERROR") and event_run_id:
+                                                    # Verify this is from one of the follow-up run_ids
+                                                    if event_run_id in followup_run_started_run_ids or event_run_id != initial_run_id:
+                                                        followup_terminal_event = event
+                                                        logger.info("Observed %s for followup (run_id: %s)",
+                                                                  event_type, event_run_id)
                                                         break
                                     except TimeoutError:
                                         # Stream timed out, but overall deadline still active
@@ -604,13 +604,24 @@ async def scenario_timer_recovery(
                                     except httpx.HTTPError:
                                         if time.time() < poll_deadline:
                                             await asyncio.sleep(1)
+                                    else:
+                                        # Stream reached EOF normally without TimeoutError or HttpError
+                                        if time.time() < poll_deadline and followup_terminal_event is None:
+                                            # Bounded sleep to avoid immediate reconnection storm
+                                            await asyncio.sleep(0.5)
 
-                                poll_timeout = time.time() >= poll_deadline and not followup_run_finished
+                                poll_timeout = time.time() >= poll_deadline and followup_terminal_event is None
 
                                 details["final_event_count"] = len(final_events)
                                 details["followup_run_started_distinct_run_ids"] = list(followup_run_started_run_ids)
+                                if followup_terminal_event:
+                                    details["terminal_event_type"] = followup_terminal_event.get("type")
+                                    details["terminal_event_run_id"] = followup_terminal_event.get("runId")
 
-                                # Verify results - CRITICAL: EXACTLY ONE DISTINCT follow-up run_id
+                                # Verify results - CRITICAL:
+                                # 1. EXACTLY ONE DISTINCT follow-up run_id with RUN_STARTED
+                                # 2. Terminal event must be from THAT SAME run_id
+                                # 3. Terminal event must be RUN_FINISHED
                                 if poll_timeout:
                                     error_message = f"Followup did not finish within {config.recovery_timeout}s timeout"
                                     logger.error(error_message)
@@ -620,13 +631,33 @@ async def scenario_timer_recovery(
                                 elif len(followup_run_started_run_ids) > 1:
                                     error_message = f"Multiple distinct follow-up run_ids observed: {sorted(followup_run_started_run_ids)}"
                                     logger.error(error_message)
-                                elif not followup_run_finished:
-                                    error_message = "No RUN_FINISHED event observed for followup"
+                                elif followup_terminal_event is None:
+                                    error_message = "No terminal event (RUN_FINISHED or RUN_ERROR) observed for followup"
                                     logger.error(error_message)
                                 else:
-                                    passed = True
-                                    details["followup_completed"] = True
-                                    logger.info("Timer recovery scenario passed!")
+                                    # Verify terminal event is from the SAME follow-up run_id
+                                    terminal_run_id = followup_terminal_event.get("runId")
+                                    if len(followup_run_started_run_ids) == 1:
+                                        sole_followup_run_id = next(iter(followup_run_started_run_ids))
+                                        if terminal_run_id != sole_followup_run_id:
+                                            error_message = f"Terminal event from wrong run_id (expected: {sole_followup_run_id}, got: {terminal_run_id})"
+                                            logger.error(error_message)
+                                        elif followup_terminal_event.get("type") == "RUN_ERROR":
+                                            # Got RUN_ERROR - fail and report the error code
+                                            error_code = followup_terminal_event.get("code") or followup_terminal_event.get("error_code")
+                                            error_message = f"Followup failed with RUN_ERROR (code: {error_code})"
+                                            logger.error(error_message)
+                                        elif followup_terminal_event.get("type") == "RUN_FINISHED":
+                                            # Success!
+                                            passed = True
+                                            details["followup_completed"] = True
+                                            logger.info("Timer recovery scenario passed!")
+                                        else:
+                                            error_message = f"Unexpected terminal event type: {followup_terminal_event.get('type')}"
+                                            logger.error(error_message)
+                                    else:
+                                        error_message = "No valid follow-up run_id found for terminal event"
+                                        logger.error(error_message)
 
         except Exception as e:
             error_message = f"Scenario failed: {type(e).__name__}"
