@@ -110,7 +110,6 @@ class AgentThreadWorkflow:
                                 "RUN_ID_CONFLICT",
                                 "INVALID_ENGINE",
                                 "INVALID_MODEL",
-                                "INVALID_MODEL",
                                 "FORBIDDEN",
                                 "ENGINE_MISMATCH",
                                 "INVALID_RESUME",

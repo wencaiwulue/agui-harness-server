@@ -87,9 +87,6 @@ def test_create_app_injection_compatibility():
 
 
 def test_create_app_production_mode_parses_env(monkeypatch):
-    mock_runs = Mock()
-    mock_approvals = Mock()
-    mock_recovery = Mock()
     valid_config = {
         "env_source": {
             "token_hash": "c" * 64,
@@ -99,13 +96,8 @@ def test_create_app_production_mode_parses_env(monkeypatch):
     }
     monkeypatch.setenv("AH_WEBHOOK_SOURCES", json.dumps(valid_config))
     monkeypatch.setenv("AH_LITELLM_MASTER_KEY", "test-key")  # Avoid validation error
-    # Create settings explicitly so we can pass them via mock_runs
-    settings = Settings()
-    mock_runs.settings = settings
+    # Production mode: do not pass runs/approvals/recovery - let create_app build them
     app = create_app(
-        runs=mock_runs,
-        approvals=mock_approvals,
-        recovery=mock_recovery,
         webhook_sources=None  # Explicitly None to use settings
     )
     assert "env_source" in app.state.webhook_sources
@@ -115,15 +107,7 @@ def test_create_app_production_mode_parses_env(monkeypatch):
 
 
 def test_create_app_defaults_to_empty(monkeypatch):
-    mock_runs = Mock()
-    mock_approvals = Mock()
-    mock_recovery = Mock()
     monkeypatch.setenv("AH_LITELLM_MASTER_KEY", "test-key")  # Avoid validation error
-    settings = Settings()
-    mock_runs.settings = settings
-    app = create_app(
-        runs=mock_runs,
-        approvals=mock_approvals,
-        recovery=mock_recovery
-    )
+    # Production mode: do not pass runs/approvals/recovery - let create_app build them
+    app = create_app()
     assert app.state.webhook_sources == {}
