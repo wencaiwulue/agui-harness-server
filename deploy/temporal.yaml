@@ -1849,13 +1849,13 @@ kind: Job
 metadata:
   name: temporal-namespace-bootstrap
 spec:
-  backoffLimit: 100
+  backoffLimit: 0
   template:
     metadata:
       labels:
         app: temporal-namespace-bootstrap
     spec:
-      restartPolicy: OnFailure
+      restartPolicy: Never
       containers:
         - name: bootstrap
           image: temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0
@@ -1863,14 +1863,22 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - |
-              # Wait for Temporal frontend to be ready
-              for i in $(seq 1 60); do
+              set -e
+              # Wait for Temporal frontend to be ready - BOUNDED RETRIES (30 attempts, 2s apart = ~60s)
+              FRONTEND_READY=0
+              for i in $(seq 1 30); do
                 if tctl --address temporal-frontend:7233 namespace list 2>/dev/null; then
+                  FRONTEND_READY=1
                   break
                 fi
-                echo "Waiting for Temporal frontend ($i/60)..."
+                echo "Waiting for Temporal frontend ($i/30)..."
                 sleep 2
               done
+
+              if [ "$FRONTEND_READY" -ne 1 ]; then
+                echo "ERROR: Temporal frontend unreachable after 30 attempts (60s)"
+                exit 1
+              fi
 
               # Create namespace if it doesn't exist
               if tctl --address temporal-frontend:7233 namespace describe default 2>/dev/null; then

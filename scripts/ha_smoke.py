@@ -354,23 +354,22 @@ async def wait_for_terminal_state(
             url = f"{base_url}/v1/threads/{thread_id}/events/stream"
             headers = {"X-User-ID": user_id}
 
-            async for event in stream_sse_get(client, url, headers):
-                events.append(event)
-                event_type = event.get("type", "")
+            async with asyncio.timeout(min(10, deadline - time.time())):
+                async for event in stream_sse_get(client, url, headers):
+                    events.append(event)
+                    event_type = event.get("type", "")
 
-                # Check for terminal events
-                if event_type == "RUN_FINISHED":
-                    return events, None
-                if event_type == "RUN_ERROR":
-                    return events, None
+                    # Check for terminal events
+                    if event_type == "RUN_FINISHED":
+                        return events, None
+                    if event_type == "RUN_ERROR":
+                        return events, None
 
-                # If we got some events but not terminal, continue polling
-                if len(events) >= 100:
-                    break
-
-            # Small delay before reconnecting
-            await asyncio.sleep(1)
-
+                    # If we got some events but not terminal, continue polling
+                    if len(events) >= 100:
+                        break
+        except TimeoutError:
+            pass
         except httpx.HTTPError as e:
             last_error = f"HTTP error polling events: {type(e).__name__}"
             await asyncio.sleep(1)
@@ -392,7 +391,7 @@ async def scenario_timer_recovery(
     Requirements:
     1. Start a normal run and consume to RUN_FINISHED
     2. Schedule a followup a few seconds in the future via POST /v1/threads/{thread}/followups
-    3. Delete ALL agui-harness-worker pods before the followup fires
+    3. Delete all agui-harness-worker pods before the followup fires
     4. Poll/reconnect GET /v1/threads/{thread}/events/stream with X-User-ID until followup reaches RUN_FINISHED within 60s
     5. Exactly one RUN_STARTED for the followup, no duplicate executions
     6. Missing deletion, timeout, or duplicates fail
@@ -501,7 +500,7 @@ async def scenario_timer_recovery(
                         details["followup_event_id"] = followup_data.get("event_id", "")
                         logger.info("Followup scheduled successfully")
 
-                        # Step 3: Delete ALL worker pods immediately
+                        # Step 3: Delete all worker pods immediately
                         logger.info("Deleting ALL worker pods: %s", worker_pods)
                         delete_ok = delete_pods(worker_pods, config.namespace, wait=False)
                         details["pods_deleted"] = delete_ok
@@ -509,31 +508,30 @@ async def scenario_timer_recovery(
                             error_message = "Failed to delete worker pods"
                             logger.error(error_message)
                         else:
-                            # Verify deletion was triggered
+                            # Verify deletion was triggered - FAIL if this returns false
                             delete_verified = await wait_for_pods_deleted(worker_pods, config.namespace, timeout_seconds=30)
                             details["pods_deletion_verified"] = delete_verified
                             current_pods = get_pods_by_label("app=agui-harness-worker", config.namespace)
                             details["pods_after_deletion"] = len(current_pods)
                             logger.info("Pods after deletion: %d", len(current_pods))
 
-                            # Step 4: Poll until followup reaches RUN_FINISHED within timeout
-                            logger.info("Polling for followup completion (timeout: %ds)", config.recovery_timeout)
+                            if not delete_verified:
+                                error_message = "Timed out waiting for pods to be deleted"
+                                logger.error(error_message)
+                            else:
+                                # Step 4: Poll until followup reaches RUN_FINISHED within timeout
+                                logger.info("Polling for followup completion (timeout: %ds)", config.recovery_timeout)
 
-                            # Track RUN_STARTED events to ensure no duplicates
-                            # and ignore initial run id
-                            followup_run_started_count = 0
-                            followup_run_finished = False
-                            final_events: List[Dict[str, Any]] = []
-                            seen_run_ids: Set[str] = set()
-                            poll_deadline = time.time() + config.recovery_timeout
-                            poll_timeout = False
+                                # Track DISTINCT non-initial run_ids with RUN_STARTED
+                                followup_run_started_run_ids: Set[str] = set()
+                                followup_run_finished = False
+                                final_events: List[Dict[str, Any]] = []
+                                poll_deadline = time.time() + config.recovery_timeout
 
-                            while time.time() < poll_deadline and not followup_run_finished:
-                                try:
-                                    url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
-                                    # Wrap in a timeout for each stream operation
+                                while time.time() < poll_deadline and not followup_run_finished:
                                     try:
-                                        async with asyncio.timeout(30):
+                                        url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
+                                        async with asyncio.timeout(min(10, poll_deadline - time.time())):
                                             async for event in stream_sse_get(client, url, headers):
                                                 final_events.append(event)
                                                 event_type = event.get("type", "")
@@ -543,13 +541,10 @@ async def scenario_timer_recovery(
                                                 if event_run_id == initial_run_id:
                                                     continue
 
-                                                if event_run_id:
-                                                    seen_run_ids.add(event_run_id)
-
-                                                if event_type == "RUN_STARTED":
-                                                    followup_run_started_count += 1
-                                                    logger.info("Observed RUN_STARTED for followup (count: %d, run_id: %s)",
-                                                              followup_run_started_count, event_run_id)
+                                                if event_type == "RUN_STARTED" and event_run_id:
+                                                    followup_run_started_run_ids.add(event_run_id)
+                                                    logger.info("Observed RUN_STARTED for followup (run_id: %s, distinct so far: %d)",
+                                                              event_run_id, len(followup_run_started_run_ids))
 
                                                 if event_type == "RUN_FINISHED":
                                                     # Verify this is from the followup, not initial
@@ -560,33 +555,34 @@ async def scenario_timer_recovery(
                                                         break
                                     except TimeoutError:
                                         # Stream timed out, but overall deadline still active
-                                        await asyncio.sleep(1)
-                                except httpx.HTTPError:
-                                    await asyncio.sleep(1)
+                                        if time.time() < poll_deadline:
+                                            await asyncio.sleep(1)
+                                    except httpx.HTTPError:
+                                        if time.time() < poll_deadline:
+                                            await asyncio.sleep(1)
 
-                            poll_timeout = time.time() >= poll_deadline and not followup_run_finished
+                                poll_timeout = time.time() >= poll_deadline and not followup_run_finished
 
-                            details["final_event_count"] = len(final_events)
-                            details["followup_run_started_count"] = followup_run_started_count
-                            details["seen_run_ids"] = list(seen_run_ids)
+                                details["final_event_count"] = len(final_events)
+                                details["followup_run_started_distinct_run_ids"] = list(followup_run_started_run_ids)
 
-                            # Verify results
-                            if poll_timeout:
-                                error_message = f"Followup did not finish within {config.recovery_timeout}s timeout"
-                                logger.error(error_message)
-                            elif followup_run_started_count == 0:
-                                error_message = "No RUN_STARTED events observed for followup"
-                                logger.error(error_message)
-                            elif followup_run_started_count > 1:
-                                error_message = f"Duplicate RUN_STARTED events observed: {followup_run_started_count}"
-                                logger.error(error_message)
-                            elif not followup_run_finished:
-                                error_message = "No RUN_FINISHED event observed for followup"
-                                logger.error(error_message)
-                            else:
-                                passed = True
-                                details["followup_completed"] = True
-                                logger.info("Timer recovery scenario passed!")
+                                # Verify results - CRITICAL: EXACTLY ONE DISTINCT follow-up run_id
+                                if poll_timeout:
+                                    error_message = f"Followup did not finish within {config.recovery_timeout}s timeout"
+                                    logger.error(error_message)
+                                elif len(followup_run_started_run_ids) == 0:
+                                    error_message = "No RUN_STARTED events observed for followup"
+                                    logger.error(error_message)
+                                elif len(followup_run_started_run_ids) > 1:
+                                    error_message = f"Multiple distinct follow-up run_ids observed: {sorted(followup_run_started_run_ids)}"
+                                    logger.error(error_message)
+                                elif not followup_run_finished:
+                                    error_message = "No RUN_FINISHED event observed for followup"
+                                    logger.error(error_message)
+                                else:
+                                    passed = True
+                                    details["followup_completed"] = True
+                                    logger.info("Timer recovery scenario passed!")
 
         except Exception as e:
             error_message = f"Scenario failed: {type(e).__name__}"
@@ -614,7 +610,7 @@ async def scenario_active_worker_loss(
 
     Requirements:
     1. Start fresh AG UI run
-    2. Delete ALL workers on first RUN_STARTED
+    2. Delete all workers on first RUN_STARTED
     3. Require terminal RUN_ERROR with error_code EXECUTION_UNKNOWN within 60s
     4. Any success/replay/duplicate RUN_STARTED/deletion failure/timeout fails
     """
@@ -636,7 +632,7 @@ async def scenario_active_worker_loss(
         details["note"] = "This scenario requires a live cluster with AG UI HA deployed"
         details["expected_behavior"] = (
             "1. Start a new run\n"
-            "2. When RUN_STARTED is observed, delete ALL worker pods immediately\n"
+            "2. When RUN_STARTED is observed, delete all worker pods immediately\n"
             "3. Verify the run terminates with RUN_ERROR and error_code=EXECUTION_UNKNOWN\n"
             "4. Verify this happens within 60s\n"
             "5. Verify no duplicate RUN_STARTED events occur"
@@ -895,7 +891,7 @@ async def scenario_cnpg_failover(
                         error_message = "Failed to initiate CNPG failover"
                         logger.error(error_message)
                     else:
-                        # Step 3: Wait for both instances to be ready
+                        # Step 3: Wait for both instances to be ready - with overall timeout
                         logger.info("Waiting for CNPG pods to recover (2 ready, timeout 180s)")
                         wait_ok = wait_for_pods(
                             "cnpg.io/cluster=agui-postgres",
@@ -919,10 +915,14 @@ async def scenario_cnpg_failover(
                             retry_count = 0
                             max_retries = 2
 
-                            while not replay_finished and retry_count < max_retries:
+                            # Use overall deadline to prevent inner timeouts from masking it
+                            overall_deadline = time.time() + 120
+
+                            while not replay_finished and retry_count < max_retries and time.time() < overall_deadline:
                                 try:
                                     url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
-                                    async with asyncio.timeout(60):
+                                    remaining = max(10, overall_deadline - time.time())
+                                    async with asyncio.timeout(remaining):
                                         async for event in stream_sse_get(client, url, headers):
                                             replay_events.append(event)
                                             # Stop when we see the terminal RUN_FINISHED for our run
@@ -940,8 +940,15 @@ async def scenario_cnpg_failover(
                                     retry_count += 1
                                     replay_events = []
                                 except TimeoutError:
-                                    logger.warning("Replay timed out, continuing with what we have")
-                                    replay_finished = True
+                                    logger.warning("Replay timed out")
+                                    if time.time() < overall_deadline:
+                                        # Only retry if we still have time
+                                        await asyncio.sleep(2)
+                                        retry_count += 1
+                                        replay_events = []
+                                    else:
+                                        # Overall deadline hit - exit
+                                        break
 
                             details["replay_event_count"] = len(replay_events)
                             logger.info("Replayed %d events after failover", len(replay_events))

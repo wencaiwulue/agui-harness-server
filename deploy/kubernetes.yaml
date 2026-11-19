@@ -125,7 +125,6 @@ spec:
   - to:
     - podSelector: {matchLabels: {app: agui-harness-runner}}
     - podSelector: {matchLabels: {app: litellm}}
-  # Service DNAT can rewrite the API destination to a private node endpoint.
   - to:
     - ipBlock: {cidr: 10.0.0.0/8}
     - ipBlock: {cidr: 172.16.0.0/12}

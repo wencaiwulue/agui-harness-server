@@ -662,7 +662,7 @@ def value_from_secret(var: dict) -> bool:
 
 
 def test_agui_deployments_have_always_on_enabled() -> None:
-    """Verify always-on is explicitly enabled in the HA overlay configuration."""
+    """Verify always-on is explicitly enabled in HA overlay configuration."""
     agui_ha_yaml = DEPLOY_DIR / "agui-ha.yaml"
     assert agui_ha_yaml.exists(), "agui-ha.yaml must exist"
 
@@ -919,7 +919,7 @@ def test_worker_liveness_probe_has_timeout() -> None:
                         assert "timeoutSeconds" in liveness, \
                             "Worker livenessProbe must have timeoutSeconds"
                         timeout = liveness["timeoutSeconds"]
-                        assert isinstance(timeout, int), "timeoutSeconds must be integer"
+                        assert isinstance(timeout, int), "timeoutSeconds must be an integer"
                         assert timeout >= 5, f"timeoutSeconds should be reasonable, got {timeout}"
                         assert timeout <= 30, f"timeoutSeconds should be reasonable, got {timeout}"
                 assert found_liveness, "Worker must have livenessProbe configured"
@@ -1119,3 +1119,374 @@ def test_temporal_namespace_bootstrap_job_exists() -> None:
                         return
 
     pytest.fail("Temporal namespace bootstrap Job not found")
+
+
+def test_worker_egress_to_litellm_port_4000() -> None:
+    """Verify worker egress allows LiteLLM on port 4000.
+
+    Requirement: Worker must reach LiteLLM on service port 4000.
+    """
+    # Check both possible locations
+    for filename in ["agui-ha.yaml", "temporal.yaml", "kubernetes.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name in ("agui-worker-allow", "agui-harness-worker-allow"):
+                    spec = doc.get("spec", {})
+                    egress = spec.get("egress", [])
+                    for rule in egress:
+                        to_list = rule.get("to", [])
+                        ports = rule.get("ports", [])
+                        for to_item in to_list:
+                            pod_selector = to_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "litellm":
+                                    # Check ports
+                                    for port_entry in ports:
+                                        port_num = port_entry.get("port")
+                                        if port_num == 4000 or str(port_num) == "4000":
+                                            return
+
+    # If not found, check litellm ingress policy allows worker
+    k8s_yaml = DEPLOY_DIR / "kubernetes.yaml"
+    if k8s_yaml.exists():
+        with open(k8s_yaml) as f:
+            docs = list(yaml.safe_load_all(f))
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-litellm-allow":
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        has_worker = False
+                        has_4000 = False
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    has_worker = True
+                        for port_entry in ports:
+                            port_num = port_entry.get("port")
+                            if port_num == 4000 or str(port_num) == "4000":
+                                has_4000 = True
+                        if has_worker and has_4000:
+                            return
+
+    pytest.fail("Worker access to LiteLLM on port 4000 not found")
+
+
+def test_worker_egress_to_litellm_port_8000() -> None:
+    """Verify worker egress allows LiteLLM on port 8000.
+
+    Requirement: Worker must reach LiteLLM on container port 8000.
+    """
+    # Check both possible locations
+    for filename in ["agui-ha.yaml", "temporal.yaml", "kubernetes.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name in ("agui-worker-allow", "agui-harness-worker-allow"):
+                    spec = doc.get("spec", {})
+                    egress = spec.get("egress", [])
+                    for rule in egress:
+                        to_list = rule.get("to", [])
+                        ports = rule.get("ports", [])
+                        for to_item in to_list:
+                            pod_selector = to_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "litellm":
+                                    # Check ports
+                                    for port_entry in ports:
+                                        port_num = port_entry.get("port")
+                                        if port_num == 8000 or str(port_num) == "8000":
+                                            return
+
+    # If not found, check litellm ingress policy allows worker
+    k8s_yaml = DEPLOY_DIR / "kubernetes.yaml"
+    if k8s_yaml.exists():
+        with open(k8s_yaml) as f:
+            docs = list(yaml.safe_load_all(f))
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-litellm-allow":
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        has_worker = False
+                        has_8000 = False
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    has_worker = True
+                        for port_entry in ports:
+                            port_num = port_entry.get("port")
+                            if port_num == 8000 or str(port_num) == "8000":
+                                has_8000 = True
+                        if has_worker and has_8000:
+                            return
+
+    pytest.fail("Worker access to LiteLLM on port 8000 not found")
+
+
+def test_litellm_ingress_from_worker_both_ports() -> None:
+    """Verify litellm ingress allows worker on both 4000 and 8000.
+
+    Requirement: LiteLLM must accept connections from worker on both ports.
+    """
+    k8s_yaml = DEPLOY_DIR / "kubernetes.yaml"
+    if k8s_yaml.exists():
+        with open(k8s_yaml) as f:
+            docs = list(yaml.safe_load_all(f))
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-litellm-allow":
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        has_worker = False
+                        has_4000 = False
+                        has_8000 = False
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    has_worker = True
+                        for port_entry in ports:
+                            port_num = port_entry.get("port")
+                            if port_num == 4000 or str(port_num) == "4000":
+                                has_4000 = True
+                            if port_num == 8000 or str(port_num) == "8000":
+                                has_8000 = True
+                        if has_worker and has_4000 and has_8000:
+                            return
+
+    # Also check agui-ha.yaml
+    agui_ha_yaml = DEPLOY_DIR / "agui-ha.yaml"
+    if agui_ha_yaml.exists():
+        with open(agui_ha_yaml) as f:
+            docs = list(yaml.safe_load_all(f))
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-litellm-allow":
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        has_worker = False
+                        has_4000 = False
+                        has_8000 = False
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    has_worker = True
+                        for port_entry in ports:
+                            port_num = port_entry.get("port")
+                            if port_num == 4000 or str(port_num) == "4000":
+                                has_4000 = True
+                            if port_num == 8000 or str(port_num) == "8000":
+                                has_8000 = True
+                        if has_worker and has_4000 and has_8000:
+                            return
+
+    pytest.fail("LiteLLM ingress from worker on both 4000 and 8000 not found")
+
+
+def test_worker_egress_to_litellm_and_litellm_ingress_from_worker() -> None:
+    """Verify both worker egress allows LiteLLM and LiteLLM ingress allows worker.
+
+    Requirement: Both directions must be configured for complete connectivity.
+    """
+    found_worker_egress = False
+    found_litellm_ingress = False
+
+    # Check worker egress
+    for filename in ["agui-ha.yaml", "temporal.yaml", "kubernetes.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name in ("agui-worker-allow", "agui-harness-worker-allow"):
+                    spec = doc.get("spec", {})
+                    egress = spec.get("egress", [])
+                    for rule in egress:
+                        to_list = rule.get("to", [])
+                        ports = rule.get("ports", [])
+                        for to_item in to_list:
+                            pod_selector = to_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "litellm":
+                                    has_4000 = any(p.get("port") == 4000 or str(p.get("port")) == "4000" for p in ports)
+                                    has_8000 = any(p.get("port") == 8000 or str(p.get("port")) == "8000" for p in ports)
+                                    if has_4000 and has_8000:
+                                        found_worker_egress = True
+
+    # Check litellm ingress
+    for filename in ["kubernetes.yaml", "agui-ha.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-litellm-allow":
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        has_worker = False
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    has_worker = True
+                        has_4000 = any(p.get("port") == 4000 or str(p.get("port")) == "4000" for p in ports)
+                        has_8000 = any(p.get("port") == 8000 or str(p.get("port")) == "8000" for p in ports)
+                        if has_worker and has_4000 and has_8000:
+                            found_litellm_ingress = True
+
+    assert found_worker_egress, "Worker egress to LiteLLM on both ports not found"
+    assert found_litellm_ingress, "LiteLLM ingress from worker on both ports not found"
+
+
+def test_worker_egress_to_runner_and_runner_ingress_from_worker() -> None:
+    """Verify both worker egress allows runner and runner ingress allows worker.
+
+    Requirement: Both directions must be configured for complete connectivity.
+    """
+    found_worker_egress = False
+    found_runner_ingress = False
+
+    # Check worker egress
+    for filename in ["agui-ha.yaml", "temporal.yaml", "kubernetes.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name in ("agui-worker-allow", "agui-harness-worker-allow"):
+                    spec = doc.get("spec", {})
+                    egress = spec.get("egress", [])
+                    for rule in egress:
+                        to_list = rule.get("to", [])
+                        ports = rule.get("ports", [])
+                        for to_item in to_list:
+                            pod_selector = to_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-runner":
+                                    has_8080 = any(p.get("port") == 8080 or str(p.get("port")) == "8080" for p in ports)
+                                    if has_8080:
+                                        found_worker_egress = True
+
+    # Check runner ingress
+    for filename in ["kubernetes.yaml", "agui-ha.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-runner-allow":
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        has_worker = False
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    has_worker = True
+                        has_8080 = any(p.get("port") == 8080 or str(p.get("port")) == "8080" for p in ports)
+                        if has_worker and has_8080:
+                            found_runner_ingress = True
+
+    assert found_worker_egress, "Worker egress to runner on port 8080 not found"
+    assert found_runner_ingress, "Runner ingress from worker on port 8080 not found"

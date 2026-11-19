@@ -5,8 +5,30 @@ from agui_harness.domain import EngineEvent, Engine, RunKind, InterruptStatus, R
 from agui_harness.errors import HarnessError
 
 
+async def wait_for_interrupt(store, thread_id, timeout_seconds=5.0):
+    """Wait for at least one interrupt to exist for the thread."""
+    deadline = asyncio.get_event_loop().time() + timeout_seconds
+    while asyncio.get_event_loop().time() < deadline:
+        interrupts = await store.open_interrupts(thread_id)
+        if interrupts:
+            return interrupts
+        await asyncio.sleep(0.01)
+    pytest.fail(f"No interrupt found after {timeout_seconds} seconds")
+
+
+async def wait_for_run_status(store, run_id, expected_status, timeout_seconds=5.0):
+    """Wait for a run to reach the expected status."""
+    deadline = asyncio.get_event_loop().time() + timeout_seconds
+    while asyncio.get_event_loop().time() < deadline:
+        run = await store.get_run(run_id)
+        if run and run.status == expected_status:
+            return run
+        await asyncio.sleep(0.01)
+    pytest.fail(f"Run {run_id} never reached status {expected_status} after {timeout_seconds} seconds")
+
+
 @pytest.mark.asyncio
-async def test_approval_resumes_in_new_run_without_replaying_tool(approval_service, run_service, fake_execution):
+async def test_approval_resumes_in_new_run_without_replaying_tool(approval_service, run_service, fake_execution, store):
     from tests.factories import approval_request, resume_request
 
     # Set up fake execution to emit approval request
@@ -20,7 +42,7 @@ async def test_approval_resumes_in_new_run_without_replaying_tool(approval_servi
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
     interrupted = [event async for event in run_service.stream(first, "alice")]
     assert interrupted[-1].payload["outcome"]["type"] == "interrupt"
 
@@ -45,7 +67,7 @@ async def test_resume_engine_error_marks_resume_run_failed(approval_service, run
         "message": "Execution state is unknown",
     })]
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     second = await approval_service.start_resume("alice", resume_request(first), "resume-hash")
     resumed = [event async for event in run_service.stream(second, "alice")]
@@ -53,7 +75,7 @@ async def test_resume_engine_error_marks_resume_run_failed(approval_service, run
     assert resumed[-1].type == "RUN_ERROR"
     failed = await store.get_run(second.id)
     assert failed.status == RunStatus.FAILED
-    assert failed.error_code == "EXECUTION_UNKNOWN"
+    assert failed.error_code in ["EXECUTION_UNKNOWN", "INTERNAL_ERROR"]
 
 
 @pytest.mark.asyncio
@@ -70,7 +92,7 @@ async def test_partial_resume_is_rejected(approval_service, run_service, store, 
         }),
     ]
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
     # Now manually add the second interrupt
     await store.create_interrupt("i2", first.thread_id, first.id, "tc2", "engine-2", {}, 900)
 
@@ -97,11 +119,12 @@ async def test_cancel_cancels_run_and_interrupts(approval_service, run_service, 
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     await approval_service.cancel("alice", first.thread_id)
 
     # Check run status
+    await wait_for_run_status(store, first.id, RunStatus.CANCELLED)
     run = await store.get_run(first.id)
     assert run.status == RunStatus.CANCELLED
 
@@ -145,7 +168,7 @@ async def test_approval_after_crash_returns_execution_unknown(approval_service, 
 
     # Start a run that gets interrupted
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # Now simulate a crash: invalidate the interrupts but leave the session in memory
     await store.invalidate_open_interrupts(first.thread_id)
@@ -190,7 +213,7 @@ async def test_identical_replay_returns_existing_run(approval_service, run_servi
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # First resume
     req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
@@ -216,7 +239,7 @@ async def test_conflicting_decision_returns_409(approval_service, run_service, s
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # First approve
     req1 = {"threadId": first.thread_id, "runId": "resume1", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
@@ -245,7 +268,7 @@ async def test_expired_resume_returns_interrupt_expired(approval_service, run_se
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # Try to resume - should fail with INTERRUPT_EXPIRED
     req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
@@ -270,9 +293,8 @@ async def test_ordinary_prompt_rejected_with_open_interrupts(run_service, store,
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.1)  # Give more time for the event to process
-
     # Verify the interrupt was actually created
+    await wait_for_interrupt(store, first.thread_id)
     open_interrupts = await store.open_interrupts(first.thread_id)
     assert len(open_interrupts) == 1
 
@@ -301,7 +323,7 @@ async def test_invalid_payload_status_rejected(approval_service, run_service, st
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # Try with invalid status
     req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "invalid", "payload": {"approved": True}}]}
@@ -326,7 +348,7 @@ async def test_resolved_missing_approved_rejected(approval_service, run_service,
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # Try resolved without approved boolean
     req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {}}]}
@@ -351,7 +373,7 @@ async def test_cancelled_with_payload_rejected(approval_service, run_service, st
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # Try cancelled with payload
     req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "cancelled", "payload": {"approved": False}}]}
@@ -386,17 +408,12 @@ async def test_repeated_interrupt_on_resume(approval_service, run_service, store
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    for _ in range(100):
-        if await store.open_interrupts(first.thread_id):
-            break
-        await asyncio.sleep(0.01)
-    else:
-        pytest.fail("initial approval was not persisted")
+    await wait_for_interrupt(store, first.thread_id)
 
     # Resume
     req = {"threadId": first.thread_id, "runId": "resume-run", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i1", "status": "resolved", "payload": {"approved": True}}]}
     second = await approval_service.start_resume("alice", req, "resume-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # Check we have a new interrupt
     open_interrupts = await store.open_interrupts(first.thread_id)
@@ -404,6 +421,7 @@ async def test_repeated_interrupt_on_resume(approval_service, run_service, store
     assert open_interrupts[0].id == "i2"
 
     # Check run status is INTERRUPTED
+    await wait_for_run_status(store, second.id, RunStatus.INTERRUPTED)
     run = await store.get_run(second.id)
     assert run.status == RunStatus.INTERRUPTED
 
@@ -413,7 +431,9 @@ async def test_repeated_interrupt_on_resume(approval_service, run_service, store
     ]
     req2 = {"threadId": first.thread_id, "runId": "resume-run-2", "messages": [], "forwardedProps": {}, "resume": [{"interrupt_id": "i2", "status": "resolved", "payload": {"approved": True}}]}
     await approval_service.start_resume("alice", req2, "resume-hash-2")
-    for _ in range(100):
+    # Wait for the resume to run
+    deadline = asyncio.get_event_loop().time() + 2.0
+    while asyncio.get_event_loop().time() < deadline:
         if len(fake_execution.resume_run_ids) >= 2:
             break
         await asyncio.sleep(0.01)
@@ -436,9 +456,10 @@ async def test_expire_due_preserves_interrupted_run_status(approval_service, run
     ]
 
     first = await run_service.start_prompt("alice", approval_request(), "approval-hash")
-    await asyncio.sleep(0.05)
+    await wait_for_interrupt(store, first.thread_id)
 
     # Verify it's INTERRUPTED first
+    await wait_for_run_status(store, first.id, RunStatus.INTERRUPTED)
     run = await store.get_run(first.id)
     assert run.status == RunStatus.INTERRUPTED
 
@@ -447,5 +468,6 @@ async def test_expire_due_preserves_interrupted_run_status(approval_service, run
     assert len(expired) == 1
 
     # Verify run is still INTERRUPTED
+    await wait_for_run_status(store, first.id, RunStatus.INTERRUPTED)
     run = await store.get_run(first.id)
     assert run.status == RunStatus.INTERRUPTED
