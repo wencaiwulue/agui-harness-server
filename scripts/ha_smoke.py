@@ -178,14 +178,20 @@ def delete_pods(
     pod_names: List[str],
     namespace: str,
     wait: bool = False,
+    force: bool = False,
 ) -> bool:
-    """Delete pods safely."""
+    """Delete pods safely.
+
+    If force=True, uses --grace-period=0 --force to delete immediately without graceful termination.
+    """
     if not pod_names:
         logger.warning("No pods to delete")
         return True
     args = ["delete", "pod"] + pod_names
     if not wait:
         args.append("--wait=false")
+    if force:
+        args.extend(["--grace-period=0", "--force"])
     result = kubectl(args, namespace=namespace)
     if result.returncode != 0:
         logger.warning("Failed to delete pods: %s", result.stderr[:100] if result.stderr else "unknown error")
@@ -198,18 +204,56 @@ async def wait_for_pods_deleted(
     namespace: str,
     timeout_seconds: int = 60,
 ) -> bool:
-    """Wait for specific pods to be deleted."""
+    """Wait for specific pods to be deleted or terminating.
+
+    Treats a pod as accepted for deletion if:
+    - It is absent from the pod list entirely, OR
+    - It has metadata.deletionTimestamp set (it's terminating)
+
+    Fails only if a victim pod remains active with no deletionTimestamp.
+    """
     if not pod_names:
         return True
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
-        current_pods = get_pods_by_label("app=agui-harness-worker", namespace)
-        remaining = [p for p in pod_names if p in current_pods]
-        if not remaining:
-            logger.info("All target pods have been deleted")
+        # Get all worker pods as JSON to inspect deletionTimestamp
+        result = kubectl(
+            ["get", "pods", "-l", "app=agui-harness-worker", "-o", "json"],
+            namespace=namespace,
+        )
+
+        remaining_active = []
+        if result.returncode == 0:
+            try:
+                import json
+                pod_data = json.loads(result.stdout)
+                current_pod_names = []
+                for pod in pod_data.get("items", []):
+                    pod_name = pod.get("metadata", {}).get("name", "")
+                    current_pod_names.append(pod_name)
+
+                    # Check if this is a victim pod still active
+                    if pod_name in pod_names:
+                        deletion_ts = pod.get("metadata", {}).get("deletionTimestamp")
+                        if deletion_ts is None:
+                            # Still active with no deletion timestamp
+                            remaining_active.append(pod_name)
+            except Exception:
+                # If JSON parse fails, fall back to just checking presence
+                current_pods = get_pods_by_label("app=agui-harness-worker", namespace)
+                remaining_active = [p for p in pod_names if p in current_pods]
+        else:
+            # If kubectl fails, fall back
+            current_pods = get_pods_by_label("app=agui-harness-worker", namespace)
+            remaining_active = [p for p in pod_names if p in current_pods]
+
+        if not remaining_active:
+            logger.info("All target pods have been deleted or are terminating")
             return True
-        logger.debug("Waiting for pods to delete: %s", remaining)
+
+        logger.debug("Waiting for pods to delete (active without deletionTimestamp): %s", remaining_active)
         await asyncio.sleep(2)
+
     logger.warning("Timed out waiting for pods to delete")
     return False
 
@@ -685,12 +729,12 @@ async def scenario_active_worker_loss(
                                 event_type = event.get("type", "")
                                 logger.debug("Observed event: %s", event_type)
 
-                                # On first RUN_STARTED, delete pods immediately
+                                # On first RUN_STARTED, delete pods immediately with force
                                 if event_type == "RUN_STARTED" and not pods_deleted:
                                     run_started = True
                                     run_started_count += 1
-                                    logger.info("RUN_STARTED observed! Deleting ALL worker pods NOW: %s", worker_pods)
-                                    delete_ok = delete_pods(worker_pods, config.namespace, wait=False)
+                                    logger.info("RUN_STARTED observed! Deleting ALL worker pods NOW (force immediate): %s", worker_pods)
+                                    delete_ok = delete_pods(worker_pods, config.namespace, wait=False, force=True)
                                     pods_deleted = delete_ok
                                     details["pods_deleted"] = delete_ok
                                     if not delete_ok:

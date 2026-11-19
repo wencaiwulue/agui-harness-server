@@ -1854,6 +1854,8 @@ spec:
     metadata:
       labels:
         app: temporal-namespace-bootstrap
+        app.kubernetes.io/name: temporal
+        app.kubernetes.io/component: frontend
     spec:
       restartPolicy: Never
       containers:

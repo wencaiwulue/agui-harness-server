@@ -1121,6 +1121,44 @@ def test_temporal_namespace_bootstrap_job_exists() -> None:
     pytest.fail("Temporal namespace bootstrap Job not found")
 
 
+def test_temporal_namespace_bootstrap_pod_has_correct_labels() -> None:
+    """Verify Temporal namespace bootstrap Job POD template has correct labels.
+
+    Requirement: The POD template must have both app.kubernetes.io/name=temporal
+    and app.kubernetes.io/component=frontend labels to be allowed by network policies.
+    """
+    # Check in either agui-ha.yaml or temporal.yaml
+    for filename in ["agui-ha.yaml", "temporal.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "Job":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if "namespace" in name or "bootstrap" in name:
+                    # Check POD template labels, NOT Job metadata labels
+                    spec = doc.get("spec", {})
+                    template = spec.get("template", {})
+                    template_metadata = template.get("metadata", {})
+                    pod_labels = template_metadata.get("labels", {})
+
+                    # Verify the required labels are on the POD template
+                    assert pod_labels.get("app.kubernetes.io/name") == "temporal", \
+                        f"Job pod template missing app.kubernetes.io/name=temporal label (has: {list(pod_labels.keys())})"
+                    assert pod_labels.get("app.kubernetes.io/component") == "frontend", \
+                        f"Job pod template missing app.kubernetes.io/component=frontend label (has: {list(pod_labels.keys())})"
+                    return
+
+    pytest.fail("Temporal namespace bootstrap Job not found")
+
+
 def test_worker_egress_to_litellm_port_4000() -> None:
     """Verify worker egress allows LiteLLM on port 4000.
 
