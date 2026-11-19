@@ -100,6 +100,7 @@ spec:
   ingress:
   - from:
     - podSelector: {matchLabels: {app: agui-harness-control}}
+    - podSelector: {matchLabels: {app: agui-harness-worker}}
     ports: [{port: 8080}]
   egress:
   - to:
@@ -146,7 +147,8 @@ spec:
   - from:
     - podSelector: {matchLabels: {app: agui-harness-control}}
     - podSelector: {matchLabels: {app: agui-harness-runner}}
-    ports: [{port: 4000}]
+    - podSelector: {matchLabels: {app: agui-harness-worker}}
+    ports: [{port: 4000}, {port: 8000}]
   egress:
   - to:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}

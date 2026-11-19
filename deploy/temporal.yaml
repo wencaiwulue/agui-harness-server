@@ -1482,6 +1482,7 @@ spec:
       labels:
         app: agui-harness-worker
     spec:
+      serviceAccountName: agui-harness-control
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -1519,6 +1520,10 @@ spec:
               value: http://litellm:4000
             - name: AH_EMBEDDING_DIMENSIONS
               value: "1024"
+            - name: AH_PVC_PREFIX
+              value: ah-user
+            - name: AH_RUNNER_IMAGE
+              value: agui-harness-runner:local
           resources:
             requests:
               cpu: 50m
@@ -1529,6 +1534,7 @@ spec:
           livenessProbe:
             initialDelaySeconds: 30
             periodSeconds: 10
+            timeoutSeconds: 10
             exec:
               command: ["python", "-c", "import sys; from agui_harness.temporal.worker import registered_workflows; print('ok')"]
 ---
@@ -1740,6 +1746,15 @@ spec:
       ports:
         - port: 4000
           protocol: TCP
+        - port: 8000
+          protocol: TCP
+    - to:
+      - podSelector:
+          matchLabels:
+            app: agui-harness-runner
+      ports:
+        - port: 8080
+          protocol: TCP
     - to:
       - ipBlock: {cidr: 10.0.0.0/8}
       - ipBlock: {cidr: 172.16.0.0/12}
@@ -1749,12 +1764,12 @@ spec:
         - {port: 443, protocol: TCP}
         - {port: 6443, protocol: TCP}
     - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
       ports:
         - port: 53
           protocol: UDP
@@ -1827,3 +1842,42 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
+---
+# Idempotent Temporal namespace bootstrap job
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: temporal-namespace-bootstrap
+spec:
+  backoffLimit: 100
+  template:
+    metadata:
+      labels:
+        app: temporal-namespace-bootstrap
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: bootstrap
+          image: temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Wait for Temporal frontend to be ready
+              for i in $(seq 1 60); do
+                if tctl --address temporal-frontend:7233 namespace list 2>/dev/null; then
+                  break
+                fi
+                echo "Waiting for Temporal frontend ($i/60)..."
+                sleep 2
+              done
+
+              # Create namespace if it doesn't exist
+              if tctl --address temporal-frontend:7233 namespace describe default 2>/dev/null; then
+                echo "Namespace 'default' already exists"
+                exit 0
+              fi
+
+              echo "Creating namespace 'default'..."
+              tctl --address temporal-frontend:7233 namespace register default --retention 30d
+              echo "Namespace 'default' created successfully"

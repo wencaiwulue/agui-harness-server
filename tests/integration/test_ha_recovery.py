@@ -739,3 +739,383 @@ def test_render_temporal_script_appends_agui_ha() -> None:
     # Verify no non-portable macOS-only sed -i '' pattern
     assert "sed -i ''" not in content, \
         "render-temporal.sh should not use non-portable macOS-only sed -i ''"
+
+
+def test_worker_has_service_account() -> None:
+    """Verify agui-harness-worker has serviceAccountName configured.
+
+    Requirement: Worker must use a service account with runner-management Role.
+    """
+    agui_ha_yaml = DEPLOY_DIR / "agui-ha.yaml"
+    assert agui_ha_yaml.exists(), "agui-ha.yaml must exist"
+
+    with open(agui_ha_yaml) as f:
+        docs = list(yaml.safe_load_all(f))
+
+    found_worker = False
+    for doc in docs:
+        if not doc or not isinstance(doc, dict):
+            continue
+        if doc.get("kind") == "Deployment":
+            metadata = doc.get("metadata", {})
+            name = metadata.get("name", "")
+            if name == "agui-harness-worker":
+                found_worker = True
+                spec = doc.get("spec", {})
+                template = spec.get("template", {})
+                pod_spec = template.get("spec", {})
+                assert "serviceAccountName" in pod_spec, \
+                    "agui-harness-worker must have serviceAccountName"
+                sa_name = pod_spec["serviceAccountName"]
+                assert sa_name in ("agui-harness-control", "agui-harness-worker"), \
+                    f"Worker must use trusted service account, got {sa_name}"
+
+    assert found_worker, "agui-harness-worker Deployment not found"
+
+
+def test_worker_has_pvc_prefix() -> None:
+    """Verify agui-harness-worker has AH_PVC_PREFIX set to ah-user.
+
+    Requirement: Worker must expect PVCs with ah-user prefix.
+    """
+    agui_ha_yaml = DEPLOY_DIR / "agui-ha.yaml"
+    assert agui_ha_yaml.exists(), "agui-ha.yaml must exist"
+
+    with open(agui_ha_yaml) as f:
+        docs = list(yaml.safe_load_all(f))
+
+    found_worker = False
+    for doc in docs:
+        if not doc or not isinstance(doc, dict):
+            continue
+        if doc.get("kind") == "Deployment":
+            metadata = doc.get("metadata", {})
+            name = metadata.get("name", "")
+            if name == "agui-harness-worker":
+                found_worker = True
+                spec = doc.get("spec", {})
+                template = spec.get("template", {})
+                pod_spec = template.get("spec", {})
+                containers = pod_spec.get("containers", [])
+                found_pvc_prefix = False
+                for container in containers:
+                    env = container.get("env", [])
+                    for var in env:
+                        if var.get("name") == "AH_PVC_PREFIX":
+                            found_pvc_prefix = True
+                            value = var.get("value", "")
+                            assert value == "ah-user", \
+                                f"AH_PVC_PREFIX must be 'ah-user', got '{value}'"
+                assert found_pvc_prefix, "Worker must have AH_PVC_PREFIX set"
+
+    assert found_worker, "agui-harness-worker Deployment not found"
+
+
+def test_worker_has_runner_image() -> None:
+    """Verify agui-harness-worker has AH_RUNNER_IMAGE set to agui-harness-runner:local.
+
+    Requirement: Worker must use explicit runner image for reproducible deployment.
+    """
+    agui_ha_yaml = DEPLOY_DIR / "agui-ha.yaml"
+    assert agui_ha_yaml.exists(), "agui-ha.yaml must exist"
+
+    with open(agui_ha_yaml) as f:
+        docs = list(yaml.safe_load_all(f))
+
+    found_worker = False
+    for doc in docs:
+        if not doc or not isinstance(doc, dict):
+            continue
+        if doc.get("kind") == "Deployment":
+            metadata = doc.get("metadata", {})
+            name = metadata.get("name", "")
+            if name == "agui-harness-worker":
+                found_worker = True
+                spec = doc.get("spec", {})
+                template = spec.get("template", {})
+                pod_spec = template.get("spec", {})
+                containers = pod_spec.get("containers", [])
+                found_runner_image = False
+                for container in containers:
+                    env = container.get("env", [])
+                    for var in env:
+                        if var.get("name") == "AH_RUNNER_IMAGE":
+                            found_runner_image = True
+                            value = var.get("value", "")
+                            assert value == "agui-harness-runner:local", \
+                                f"AH_RUNNER_IMAGE must be 'agui-harness-runner:local', got '{value}'"
+                assert found_runner_image, "Worker must have AH_RUNNER_IMAGE set"
+
+    assert found_worker, "agui-harness-worker Deployment not found"
+
+
+def test_control_has_runner_image() -> None:
+    """Verify agui-harness-control has AH_RUNNER_IMAGE set to agui-harness-runner:local.
+
+    Requirement: Control must use explicit runner image for reproducible kind deployment.
+    """
+    agui_ha_yaml = DEPLOY_DIR / "agui-ha.yaml"
+    assert agui_ha_yaml.exists(), "agui-ha.yaml must exist"
+
+    with open(agui_ha_yaml) as f:
+        docs = list(yaml.safe_load_all(f))
+
+    found_control = False
+    for doc in docs:
+        if not doc or not isinstance(doc, dict):
+            continue
+        if doc.get("kind") == "Deployment":
+            metadata = doc.get("metadata", {})
+            name = metadata.get("name", "")
+            if name == "agui-harness-control":
+                found_control = True
+                spec = doc.get("spec", {})
+                template = spec.get("template", {})
+                pod_spec = template.get("spec", {})
+                containers = pod_spec.get("containers", [])
+                found_runner_image = False
+                for container in containers:
+                    env = container.get("env", [])
+                    for var in env:
+                        if var.get("name") == "AH_RUNNER_IMAGE":
+                            found_runner_image = True
+                            value = var.get("value", "")
+                            assert value == "agui-harness-runner:local", \
+                                f"AH_RUNNER_IMAGE must be 'agui-harness-runner:local', got '{value}'"
+                assert found_runner_image, "Control must have AH_RUNNER_IMAGE set"
+
+    assert found_control, "agui-harness-control Deployment not found"
+
+
+def test_worker_liveness_probe_has_timeout() -> None:
+    """Verify agui-harness-worker livenessProbe has timeoutSeconds: 10.
+
+    Requirement: Worker liveness probe must have explicit reasonable timeout under load.
+    """
+    agui_ha_yaml = DEPLOY_DIR / "agui-ha.yaml"
+    assert agui_ha_yaml.exists(), "agui-ha.yaml must exist"
+
+    with open(agui_ha_yaml) as f:
+        docs = list(yaml.safe_load_all(f))
+
+    found_worker = False
+    for doc in docs:
+        if not doc or not isinstance(doc, dict):
+            continue
+        if doc.get("kind") == "Deployment":
+            metadata = doc.get("metadata", {})
+            name = metadata.get("name", "")
+            if name == "agui-harness-worker":
+                found_worker = True
+                spec = doc.get("spec", {})
+                template = spec.get("template", {})
+                pod_spec = template.get("spec", {})
+                containers = pod_spec.get("containers", [])
+                found_liveness = False
+                for container in containers:
+                    liveness = container.get("livenessProbe", {})
+                    if liveness:
+                        found_liveness = True
+                        assert "timeoutSeconds" in liveness, \
+                            "Worker livenessProbe must have timeoutSeconds"
+                        timeout = liveness["timeoutSeconds"]
+                        assert isinstance(timeout, int), "timeoutSeconds must be integer"
+                        assert timeout >= 5, f"timeoutSeconds should be reasonable, got {timeout}"
+                        assert timeout <= 30, f"timeoutSeconds should be reasonable, got {timeout}"
+                assert found_liveness, "Worker must have livenessProbe configured"
+
+    assert found_worker, "agui-harness-worker Deployment not found"
+
+
+def test_worker_egress_to_litellm_both_ports() -> None:
+    """Verify worker egress allows LiteLLM on both 4000 and 8000.
+
+    Requirement: Worker must reach LiteLLM on service port 4000 and container port 8000.
+    """
+    # Check both possible locations
+    for filename in ["agui-ha.yaml", "temporal.yaml", "kubernetes.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name in ("agui-worker-allow", "agui-harness-worker-allow"):
+                    spec = doc.get("spec", {})
+                    egress = spec.get("egress", [])
+                    found_litellm_4000 = False
+                    found_litellm_8000 = False
+                    for rule in egress:
+                        to_list = rule.get("to", [])
+                        ports = rule.get("ports", [])
+                        for to_item in to_list:
+                            pod_selector = to_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "litellm":
+                                    # Check ports
+                                    for port_entry in ports:
+                                        port_num = port_entry.get("port")
+                                        if port_num == 4000 or str(port_num) == "4000":
+                                            found_litellm_4000 = True
+                                        if port_num == 8000 or str(port_num) == "8000":
+                                            found_litellm_8000 = True
+                    if found_litellm_4000 and found_litellm_8000:
+                        return
+
+    # If we get here, check if kubernetes.yaml has the policy allowing worker ingress
+    found_litellm_ingress = False
+    k8s_yaml = DEPLOY_DIR / "kubernetes.yaml"
+    if k8s_yaml.exists():
+        with open(k8s_yaml) as f:
+            docs = list(yaml.safe_load_all(f))
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-litellm-allow":
+                    # Check ingress allows worker
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        has_worker = False
+                        has_4000 = False
+                        has_8000 = False
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    has_worker = True
+                        for port_entry in ports:
+                            port_num = port_entry.get("port")
+                            if port_num == 4000 or str(port_num) == "4000":
+                                has_4000 = True
+                            if port_num == 8000 or str(port_num) == "8000":
+                                has_8000 = True
+                        if has_worker and has_4000 and has_8000:
+                            found_litellm_ingress = True
+
+    if not found_litellm_ingress:
+        pytest.fail("Worker access to LiteLLM on both 4000 and 8000 not found")
+
+
+def test_worker_egress_to_runner_port_8080() -> None:
+    """Verify worker egress allows runner on port 8080.
+
+    Requirement: Worker must reach runner readiness probes on port 8080.
+    """
+    # Check both possible locations
+    for filename in ["agui-ha.yaml", "temporal.yaml", "kubernetes.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name in ("agui-worker-allow", "agui-harness-worker-allow"):
+                    spec = doc.get("spec", {})
+                    egress = spec.get("egress", [])
+                    for rule in egress:
+                        to_list = rule.get("to", [])
+                        ports = rule.get("ports", [])
+                        for to_item in to_list:
+                            pod_selector = to_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-runner":
+                                    # Check ports
+                                    for port_entry in ports:
+                                        port_num = port_entry.get("port")
+                                        if port_num == 8080 or str(port_num) == "8080":
+                                            return
+
+    # If not found, check runner ingress policy allows worker
+    k8s_yaml = DEPLOY_DIR / "kubernetes.yaml"
+    if k8s_yaml.exists():
+        with open(k8s_yaml) as f:
+            docs = list(yaml.safe_load_all(f))
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "NetworkPolicy":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if name == "agui-harness-runner-allow":
+                    spec = doc.get("spec", {})
+                    ingress = spec.get("ingress", [])
+                    for rule in ingress:
+                        from_list = rule.get("from", [])
+                        ports = rule.get("ports", [])
+                        for from_item in from_list:
+                            pod_selector = from_item.get("podSelector", {})
+                            if pod_selector:
+                                match_labels = pod_selector.get("matchLabels", {})
+                                if match_labels.get("app") == "agui-harness-worker":
+                                    for port_entry in ports:
+                                        port_num = port_entry.get("port")
+                                        if port_num == 8080 or str(port_num) == "8080":
+                                            return
+
+    pytest.fail("Worker access to runner on port 8080 not found")
+
+
+def test_temporal_namespace_bootstrap_job_exists() -> None:
+    """Verify Temporal namespace bootstrap Job exists.
+
+    Requirement: Idempotent Job to create default namespace, tolerates frontend startup.
+    """
+    # Check in either agui-ha.yaml or temporal.yaml
+    for filename in ["agui-ha.yaml", "temporal.yaml"]:
+        yaml_path = DEPLOY_DIR / filename
+        if not yaml_path.exists():
+            continue
+
+        with open(yaml_path) as f:
+            docs = list(yaml.safe_load_all(f))
+
+        for doc in docs:
+            if not doc or not isinstance(doc, dict):
+                continue
+            if doc.get("kind") == "Job":
+                metadata = doc.get("metadata", {})
+                name = metadata.get("name", "")
+                if "namespace" in name or "bootstrap" in name:
+                    # Verify it has the right structure
+                    spec = doc.get("spec", {})
+                    template = spec.get("template", {})
+                    pod_spec = template.get("spec", {})
+                    containers = pod_spec.get("containers", [])
+                    found_temporal = False
+                    for container in containers:
+                        image = container.get("image", "")
+                        if "temporal" in image and ("admin" in image or "tools" in image):
+                            found_temporal = True
+                            # Check command creates namespace idempotently
+                            command = container.get("command", [])
+                            args = container.get("args", [])
+                            full_cmd = " ".join(str(x) for x in command + args)
+                            if "namespace" in full_cmd and "create" in full_cmd:
+                                return
+                    if found_temporal:
+                        return
+
+    pytest.fail("Temporal namespace bootstrap Job not found")

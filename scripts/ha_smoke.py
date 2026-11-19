@@ -193,6 +193,27 @@ def delete_pods(
     return True
 
 
+async def wait_for_pods_deleted(
+    pod_names: List[str],
+    namespace: str,
+    timeout_seconds: int = 60,
+) -> bool:
+    """Wait for specific pods to be deleted."""
+    if not pod_names:
+        return True
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        current_pods = get_pods_by_label("app=agui-harness-worker", namespace)
+        remaining = [p for p in pod_names if p in current_pods]
+        if not remaining:
+            logger.info("All target pods have been deleted")
+            return True
+        logger.debug("Waiting for pods to delete: %s", remaining)
+        await asyncio.sleep(2)
+    logger.warning("Timed out waiting for pods to delete")
+    return False
+
+
 def wait_for_pods(
     label: str,
     namespace: str,
@@ -489,7 +510,8 @@ async def scenario_timer_recovery(
                             logger.error(error_message)
                         else:
                             # Verify deletion was triggered
-                            await asyncio.sleep(2)
+                            delete_verified = await wait_for_pods_deleted(worker_pods, config.namespace, timeout_seconds=30)
+                            details["pods_deletion_verified"] = delete_verified
                             current_pods = get_pods_by_label("app=agui-harness-worker", config.namespace)
                             details["pods_after_deletion"] = len(current_pods)
                             logger.info("Pods after deletion: %d", len(current_pods))
@@ -498,42 +520,68 @@ async def scenario_timer_recovery(
                             logger.info("Polling for followup completion (timeout: %ds)", config.recovery_timeout)
 
                             # Track RUN_STARTED events to ensure no duplicates
-                            run_started_count = 0
-                            followup_finished = False
+                            # and ignore initial run id
+                            followup_run_started_count = 0
+                            followup_run_finished = False
                             final_events: List[Dict[str, Any]] = []
+                            seen_run_ids: Set[str] = set()
                             poll_deadline = time.time() + config.recovery_timeout
+                            poll_timeout = False
 
-                            while time.time() < poll_deadline and not followup_finished:
+                            while time.time() < poll_deadline and not followup_run_finished:
                                 try:
                                     url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
-                                    async for event in stream_sse_get(client, url, headers):
-                                        final_events.append(event)
-                                        event_type = event.get("type", "")
+                                    # Wrap in a timeout for each stream operation
+                                    try:
+                                        async with asyncio.timeout(30):
+                                            async for event in stream_sse_get(client, url, headers):
+                                                final_events.append(event)
+                                                event_type = event.get("type", "")
+                                                event_run_id = event.get("runId")
 
-                                        if event_type == "RUN_STARTED":
-                                            run_started_count += 1
-                                            logger.info("Observed RUN_STARTED (count: %d)", run_started_count)
+                                                # Skip events from the initial run
+                                                if event_run_id == initial_run_id:
+                                                    continue
 
-                                        if event_type == "RUN_FINISHED":
-                                            followup_finished = True
-                                            logger.info("Observed RUN_FINISHED for followup")
-                                            break
+                                                if event_run_id:
+                                                    seen_run_ids.add(event_run_id)
 
+                                                if event_type == "RUN_STARTED":
+                                                    followup_run_started_count += 1
+                                                    logger.info("Observed RUN_STARTED for followup (count: %d, run_id: %s)",
+                                                              followup_run_started_count, event_run_id)
+
+                                                if event_type == "RUN_FINISHED":
+                                                    # Verify this is from the followup, not initial
+                                                    if event_run_id != initial_run_id:
+                                                        followup_run_finished = True
+                                                        logger.info("Observed RUN_FINISHED for followup (run_id: %s)",
+                                                                  event_run_id)
+                                                        break
+                                    except TimeoutError:
+                                        # Stream timed out, but overall deadline still active
+                                        await asyncio.sleep(1)
                                 except httpx.HTTPError:
                                     await asyncio.sleep(1)
 
+                            poll_timeout = time.time() >= poll_deadline and not followup_run_finished
+
                             details["final_event_count"] = len(final_events)
-                            details["run_started_count"] = run_started_count
+                            details["followup_run_started_count"] = followup_run_started_count
+                            details["seen_run_ids"] = list(seen_run_ids)
 
                             # Verify results
-                            if not followup_finished:
+                            if poll_timeout:
                                 error_message = f"Followup did not finish within {config.recovery_timeout}s timeout"
                                 logger.error(error_message)
-                            elif run_started_count == 0:
+                            elif followup_run_started_count == 0:
                                 error_message = "No RUN_STARTED events observed for followup"
                                 logger.error(error_message)
-                            elif run_started_count > 1:
-                                error_message = f"Duplicate RUN_STARTED events observed: {run_started_count}"
+                            elif followup_run_started_count > 1:
+                                error_message = f"Duplicate RUN_STARTED events observed: {followup_run_started_count}"
+                                logger.error(error_message)
+                            elif not followup_run_finished:
+                                error_message = "No RUN_FINISHED event observed for followup"
                                 logger.error(error_message)
                             else:
                                 passed = True
@@ -628,47 +676,44 @@ async def scenario_active_worker_loss(
                     terminal_event: Optional[Dict[str, Any]] = None
                     run_started_count = 0
 
-                    # We'll stream for up to the recovery timeout
-                    stream_deadline = time.time() + config.recovery_timeout
-
+                    # We'll stream for up to the recovery timeout with proper async timeout
                     try:
-                        async for event in stream_sse_post(
-                            client,
-                            f"{config.base_url}/v1/agui/runs",
-                            headers,
-                            payload,
-                        ):
-                            events.append(event)
-                            event_type = event.get("type", "")
-                            logger.debug("Observed event: %s", event_type)
+                        async with asyncio.timeout(config.recovery_timeout):
+                            async for event in stream_sse_post(
+                                client,
+                                f"{config.base_url}/v1/agui/runs",
+                                headers,
+                                payload,
+                            ):
+                                events.append(event)
+                                event_type = event.get("type", "")
+                                logger.debug("Observed event: %s", event_type)
 
-                            # On first RUN_STARTED, delete pods immediately
-                            if event_type == "RUN_STARTED" and not pods_deleted:
-                                run_started = True
-                                run_started_count += 1
-                                logger.info("RUN_STARTED observed! Deleting ALL worker pods NOW: %s", worker_pods)
-                                delete_ok = delete_pods(worker_pods, config.namespace, wait=False)
-                                pods_deleted = delete_ok
-                                details["pods_deleted"] = delete_ok
-                                if not delete_ok:
-                                    error_message = "Failed to delete worker pods"
-                                    logger.error(error_message)
+                                # On first RUN_STARTED, delete pods immediately
+                                if event_type == "RUN_STARTED" and not pods_deleted:
+                                    run_started = True
+                                    run_started_count += 1
+                                    logger.info("RUN_STARTED observed! Deleting ALL worker pods NOW: %s", worker_pods)
+                                    delete_ok = delete_pods(worker_pods, config.namespace, wait=False)
+                                    pods_deleted = delete_ok
+                                    details["pods_deleted"] = delete_ok
+                                    if not delete_ok:
+                                        error_message = "Failed to delete worker pods"
+                                        logger.error(error_message)
+                                        break
+
+                                # Also count any additional RUN_STARTED events
+                                elif event_type == "RUN_STARTED":
+                                    run_started_count += 1
+
+                                # Check for terminal events
+                                if event_type in ("RUN_FINISHED", "RUN_ERROR"):
+                                    terminal_event = event
+                                    logger.info("Terminal event observed: %s", event_type)
                                     break
 
-                            # Also count any additional RUN_STARTED events
-                            elif event_type == "RUN_STARTED":
-                                run_started_count += 1
-
-                            # Check for terminal events
-                            if event_type in ("RUN_FINISHED", "RUN_ERROR"):
-                                terminal_event = event
-                                logger.info("Terminal event observed: %s", event_type)
-                                break
-
-                            # Check timeout
-                            if time.time() > stream_deadline:
-                                break
-
+                    except TimeoutError:
+                        logger.warning("Stream timed out while waiting for terminal event")
                     except httpx.HTTPError as e:
                         # If the stream disconnects after we delete pods, that's expected
                         # We'll need to poll for the terminal state
@@ -716,14 +761,15 @@ async def scenario_active_worker_loss(
                             error_message = "Got RUN_FINISHED (success) but expected RUN_ERROR with EXECUTION_UNKNOWN"
                             logger.error(error_message)
                         elif terminal_type == "RUN_ERROR":
-                            error_code = terminal_event.get("error_code", "")
+                            # Check both "code" and "error_code" for backward compatibility
+                            error_code = terminal_event.get("code", "") or terminal_event.get("error_code", "")
                             details["observed_error_code"] = error_code
 
                             if error_code == "EXECUTION_UNKNOWN":
                                 passed = True
                                 logger.info("Active worker loss scenario passed! Got expected EXECUTION_UNKNOWN")
                             else:
-                                error_message = f"Got RUN_ERROR but error_code was '{error_code}', expected 'EXECUTION_UNKNOWN'"
+                                error_message = f"Got RUN_ERROR but code was '{error_code}', expected 'EXECUTION_UNKNOWN'"
                                 logger.error(error_message)
                         else:
                             error_message = f"Unexpected terminal event type: {terminal_type}"
@@ -812,19 +858,29 @@ async def scenario_cnpg_failover(
                 }
 
                 initial_events: List[Dict[str, Any]] = []
-                async for event in stream_sse_post(
-                    client,
-                    f"{config.base_url}/v1/agui/runs",
-                    headers,
-                    payload,
-                ):
-                    initial_events.append(event)
-                    if event.get("type") == "RUN_FINISHED":
-                        break
+                initial_run_finished = False
+                try:
+                    async with asyncio.timeout(120):
+                        async for event in stream_sse_post(
+                            client,
+                            f"{config.base_url}/v1/agui/runs",
+                            headers,
+                            payload,
+                        ):
+                            initial_events.append(event)
+                            if event.get("type") == "RUN_FINISHED":
+                                initial_run_finished = True
+                                break
+                except TimeoutError:
+                    error_message = "Timed out waiting for initial run to finish"
+                    logger.error(error_message)
 
                 details["initial_event_count"] = len(initial_events)
                 if not initial_events:
                     error_message = "No events were recorded before failover"
+                    logger.error(error_message)
+                elif not initial_run_finished:
+                    error_message = "Initial run did not complete with RUN_FINISHED"
                     logger.error(error_message)
                 else:
                     logger.info("Recorded %d events before failover", len(initial_events))
@@ -859,18 +915,33 @@ async def scenario_cnpg_failover(
                             # Step 4: Verify committed events are still replayable (RPO=0)
                             logger.info("Replaying events to verify RPO=0")
                             replay_events: List[Dict[str, Any]] = []
-                            try:
-                                url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
-                                async for event in stream_sse_get(client, url, headers):
-                                    replay_events.append(event)
-                            except httpx.HTTPError as e:
-                                logger.warning("Replay HTTP error (will retry): %s", type(e).__name__)
-                                await asyncio.sleep(2)
-                                # Retry once
-                                replay_events = []
-                                url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
-                                async for event in stream_sse_get(client, url, headers):
-                                    replay_events.append(event)
+                            replay_finished = False
+                            retry_count = 0
+                            max_retries = 2
+
+                            while not replay_finished and retry_count < max_retries:
+                                try:
+                                    url = f"{config.base_url}/v1/threads/{thread_id}/events/stream"
+                                    async with asyncio.timeout(60):
+                                        async for event in stream_sse_get(client, url, headers):
+                                            replay_events.append(event)
+                                            # Stop when we see the terminal RUN_FINISHED for our run
+                                            if event.get("type") == "RUN_FINISHED" and event.get("runId") == run_id:
+                                                replay_finished = True
+                                                break
+                                    # If we exited without breaking, check if we have what we need
+                                    if not replay_finished and any(
+                                        e.get("type") == "RUN_FINISHED" for e in replay_events
+                                    ):
+                                        replay_finished = True
+                                except httpx.HTTPError as e:
+                                    logger.warning("Replay HTTP error (will retry): %s", type(e).__name__)
+                                    await asyncio.sleep(2)
+                                    retry_count += 1
+                                    replay_events = []
+                                except TimeoutError:
+                                    logger.warning("Replay timed out, continuing with what we have")
+                                    replay_finished = True
 
                             details["replay_event_count"] = len(replay_events)
                             logger.info("Replayed %d events after failover", len(replay_events))
