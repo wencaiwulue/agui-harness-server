@@ -2,6 +2,7 @@
 import uuid
 
 from fastapi import APIRouter, Request
+from temporalio.exceptions import TemporalError
 
 from agui_harness.errors import HarnessError
 from agui_harness.store.webhook_sources import token_matches
@@ -117,7 +118,7 @@ async def ingest_webhook(source: str, body: dict, request: Request):
         except HarnessError:
             # TEMPORAL_UNAVAILABLE - re-raise it (event is safely persisted)
             raise
-        except Exception:
+        except (TemporalError, OSError):
             # Other errors - convert to TEMPORAL_UNAVAILABLE (safe error, no secrets exposed)
             raise HarnessError(
                 "TEMPORAL_UNAVAILABLE",

@@ -1,8 +1,9 @@
+import contextlib
 import secrets
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import WorkflowAlreadyStartedError, TemporalError
 
 from agui_harness.api.auth import current_user
 from agui_harness.errors import HarnessError
@@ -94,7 +95,7 @@ async def create_schedule(body: dict, request: Request):
             thread_id,
             request.app.state.settings.temporal_task_queue
         )
-    except Exception:
+    except (TemporalError, OSError):
         # Don't leak internal errors
         raise HarnessError("TEMPORAL_UNAVAILABLE", "scheduling temporarily unavailable", 503)
 
@@ -123,7 +124,7 @@ async def create_schedule(body: dict, request: Request):
     except WorkflowAlreadyStartedError:
         # This shouldn't happen with cryptographically random IDs, but handle it
         raise HarnessError("TEMPORAL_UNAVAILABLE", "scheduling temporarily unavailable", 503)
-    except Exception:
+    except (TemporalError, OSError):
         # Don't leak internal errors
         raise HarnessError("TEMPORAL_UNAVAILABLE", "scheduling temporarily unavailable", 503)
 
@@ -151,13 +152,10 @@ async def delete_schedule(schedule_id: str, request: Request):
         raise HarnessError("NOT_FOUND", "schedule not found", 404)
 
     # Cancel the workflow
-    try:
+    with contextlib.suppress(TemporalError, OSError):
         handle = request.app.state.temporal_client.get_workflow_handle(
             cron_workflow_id(schedule_id)
         )
         await handle.cancel()
-    except Exception:
-        # Don't leak internal errors, including if workflow not found
-        pass
 
     return {"cancelled": True}

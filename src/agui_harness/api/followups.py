@@ -3,6 +3,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
+from temporalio.exceptions import TemporalError
 
 from agui_harness.api.auth import current_user
 from agui_harness.errors import HarnessError
@@ -84,7 +85,7 @@ async def create_followup(thread_id: str, body: dict, request: Request):
         except HarnessError:
             # TEMPORAL_UNAVAILABLE - re-raise it (event is safely persisted)
             raise
-        except Exception:
+        except (TemporalError, OSError):
             # Other errors - convert to TEMPORAL_UNAVAILABLE (safe error, no secrets exposed)
             raise HarnessError(
                 "TEMPORAL_UNAVAILABLE",
