@@ -175,10 +175,10 @@ class MemoryService:
         for i, val in enumerate(embedding):
             # Check if it's a boolean first (bool is subclass of int)
             if isinstance(val, bool):
-                raise ValueError(f"embedding must not contain boolean values, got {val} at index {i}")
+                raise TypeError(f"embedding must not contain boolean values, got {val} at index {i}")
             # Check if it's a number
             if not isinstance(val, (int, float)):
-                raise ValueError(f"embedding must contain only numeric values, got {type(val).__name__} at index {i}")
+                raise TypeError(f"embedding must contain only numeric values, got {type(val).__name__} at index {i}")
             # Check for NaN and infinity
             if math.isnan(val):
                 raise ValueError(f"embedding must not contain NaN values at index {i}")
@@ -446,19 +446,18 @@ class MemoryService:
         except Exception:
             # Model failed - record failed curation if we can
             try:
-                async with self._session_factory() as session:
-                    async with session.begin():
-                        session.add(MemoryCurationRow(
-                            id=uuid.uuid4().hex,
-                            user_id=user_id,
-                            model=self.memory_model,
-                            input_refs=source_ids,
-                            output_refs=[],
-                            status="failed",
-                            started_at=started_at,
-                            finished_at=datetime.now(UTC),
-                            error_code="MEMORY_MODEL_ERROR",
-                        ))
+                async with self._session_factory() as session, session.begin():
+                    session.add(MemoryCurationRow(
+                        id=uuid.uuid4().hex,
+                        user_id=user_id,
+                        model=self.memory_model,
+                        input_refs=source_ids,
+                        output_refs=[],
+                        status="failed",
+                        started_at=started_at,
+                        finished_at=datetime.now(UTC),
+                        error_code="MEMORY_MODEL_ERROR",
+                    ))
             except Exception:
                 # Failed to even record the failure - just return the result
                 pass
@@ -468,76 +467,74 @@ class MemoryService:
         curated_version = 0
         curated_doc_id = None
 
-        async with self._session_factory() as session:
-            async with session.begin():
-                # Try to get PostgreSQL advisory lock if using PostgreSQL
-                is_postgresql = session.bind.dialect.name == "postgresql"
-                if is_postgresql:
-                    # Stable hash of user_id for advisory lock key using SHA-256
-                    # Derive signed bigint from first 8 bytes of SHA-256(user_id)
-                    import struct
-                    h = hashlib.sha256(user_id.encode("utf-8")).digest()[:8]
-                    lock_key = struct.unpack(">q", h)[0]  # Signed 64-bit big-endian
-                    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+        async with self._session_factory() as session, session.begin():
+            # Try to get PostgreSQL advisory lock if using PostgreSQL
+            is_postgresql = session.bind.dialect.name == "postgresql"
+            if is_postgresql:
+                # Stable hash of user_id for advisory lock key using SHA-256
+                # Derive signed bigint from first 8 bytes of SHA-256(user_id)
+                import struct
+                h = hashlib.sha256(user_id.encode("utf-8")).digest()[:8]
+                lock_key = struct.unpack(">q", h)[0]  # Signed 64-bit big-endian
+                await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
 
-                # Read ALL previous curated notes to compute version
-                all_curated = list((await session.scalars(
-                    select(MemoryDocumentRow).where(
-                        MemoryDocumentRow.user_id == user_id,
-                        MemoryDocumentRow.title == "curated",
-                        MemoryDocumentRow.source_ref.like("curation:%"),
-                    )
-                )).all())
-
-                # Compute version: max version + 1
-                if all_curated:
-                    curated_version = max(d.version for d in all_curated) + 1
-                else:
-                    curated_version = 1
-
-                # Supersede ONLY active curated notes
-                active_curated = [d for d in all_curated if d.status == "active"]
-                for doc in active_curated:
-                    doc.status = "superseded"
-
-                # Insert new curated note
-                curated_doc = MemoryDocumentRow(
-                    id=uuid.uuid4().hex,
-                    user_id=user_id,
-                    thread_id=None,
-                    kind="note",
-                    title="curated",
-                    content=summary,
-                    source_ref=f"curation:{curated_version}",
-                    version=curated_version,
-                    status="active",
+            # Read ALL previous curated notes to compute version
+            all_curated = list((await session.scalars(
+                select(MemoryDocumentRow).where(
+                    MemoryDocumentRow.user_id == user_id,
+                    MemoryDocumentRow.title == "curated",
+                    MemoryDocumentRow.source_ref.like("curation:%"),
                 )
-                session.add(curated_doc)
-                curated_doc_id = curated_doc.id
+            )).all())
 
-                # Insert embedding
-                content_hash = hashlib.sha256(summary.encode("utf-8")).hexdigest()
-                embedding_row = MemoryEmbeddingRow(
-                    document_id=curated_doc.id,
-                    version=curated_doc.version,
-                    embedding_model=self.embedding_model,
-                    embedding=embedding,  # type: ignore[assignment]
-                    content_hash=content_hash,
-                )
-                session.add(embedding_row)
+            # Compute version: max version + 1
+            if all_curated:
+                curated_version = max(d.version for d in all_curated) + 1
+            else:
+                curated_version = 1
 
-                # Insert curation history
-                curation_row = MemoryCurationRow(
-                    id=uuid.uuid4().hex,
-                    user_id=user_id,
-                    model=self.memory_model,
-                    input_refs=source_ids,
-                    output_refs=[curated_doc.id],
-                    status="done",
-                    started_at=started_at,
-                    finished_at=datetime.now(UTC),
-                    error_code=None,
-                )
-                session.add(curation_row)
+            # Supersede ONLY active curated notes
+            active_curated = [d for d in all_curated if d.status == "active"]
+            for doc in active_curated:
+                doc.status = "superseded"
+
+            # Insert new curated note
+            curated_doc = MemoryDocumentRow(
+                id=uuid.uuid4().hex,
+                user_id=user_id,
+                thread_id=None,
+                kind="note",
+                title="curated",
+                content=summary,
+                source_ref=f"curation:{curated_version}",
+                version=curated_version,
+                status="active",
+            )
+            session.add(curated_doc)
+
+            # Insert embedding
+            content_hash = hashlib.sha256(summary.encode("utf-8")).hexdigest()
+            embedding_row = MemoryEmbeddingRow(
+                document_id=curated_doc.id,
+                version=curated_doc.version,
+                embedding_model=self.embedding_model,
+                embedding=embedding,  # type: ignore[assignment]
+                content_hash=content_hash,
+            )
+            session.add(embedding_row)
+
+            # Insert curation history
+            curation_row = MemoryCurationRow(
+                id=uuid.uuid4().hex,
+                user_id=user_id,
+                model=self.memory_model,
+                input_refs=source_ids,
+                output_refs=[curated_doc.id],
+                status="done",
+                started_at=started_at,
+                finished_at=datetime.now(UTC),
+                error_code=None,
+            )
+            session.add(curation_row)
 
         return CurationResult("done", source_ids, curated_version)

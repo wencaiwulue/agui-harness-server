@@ -153,25 +153,24 @@ class SQLiteStore(StateStore):
         self, run_id: str, thread_id: str, kind: RunKind, request_hash: str
     ) -> Run:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                existing = await session.get(RunRow, run_id)
-                if existing is not None:
-                    if existing.request_hash != request_hash:
-                        raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
-                    return Run(
-                        existing.id, existing.thread_id, existing.status, existing.request_hash,
-                        existing.error_code, existing.started_at
-                    )
-                row = RunRow(
-                    id=run_id,
-                    thread_id=thread_id,
-                    kind=kind,
-                    status=RunStatus.QUEUED,
-                    request_hash=request_hash,
+        async with AsyncSession(self.engine) as session, session.begin():
+            existing = await session.get(RunRow, run_id)
+            if existing is not None:
+                if existing.request_hash != request_hash:
+                    raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
+                return Run(
+                    existing.id, existing.thread_id, existing.status, existing.request_hash,
+                    existing.error_code, existing.started_at
                 )
-                session.add(row)
-                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            row = RunRow(
+                id=run_id,
+                thread_id=thread_id,
+                kind=kind,
+                status=RunStatus.QUEUED,
+                request_hash=request_hash,
+            )
+            session.add(row)
+            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def get_run(self, run_id: str) -> Run | None:
         async with AsyncSession(self.engine) as session:
@@ -189,27 +188,26 @@ class SQLiteStore(StateStore):
         preserve_cancelled: bool = False,
     ) -> Run:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(RunRow, run_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Run not found", 404)
-                if preserve_cancelled:
-                    values: dict[str, Any] = {"status": status, "error_code": error_code}
-                    if status == RunStatus.RUNNING and row.started_at is None:
-                        values["started_at"] = func.now()
-                    await session.execute(
-                        update(RunRow)
-                        .where(RunRow.id == run_id, RunRow.status != RunStatus.CANCELLED)
-                        .values(**values)
-                    )
-                    await session.refresh(row)
-                else:
-                    row.status = status
-                    row.error_code = error_code
-                    if status == RunStatus.RUNNING and row.started_at is None:
-                        row.started_at = func.now()
-                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(RunRow, run_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Run not found", 404)
+            if preserve_cancelled:
+                values: dict[str, Any] = {"status": status, "error_code": error_code}
+                if status == RunStatus.RUNNING and row.started_at is None:
+                    values["started_at"] = func.now()
+                await session.execute(
+                    update(RunRow)
+                    .where(RunRow.id == run_id, RunRow.status != RunStatus.CANCELLED)
+                    .values(**values)
+                )
+                await session.refresh(row)
+            else:
+                row.status = status
+                row.error_code = error_code
+                if status == RunStatus.RUNNING and row.started_at is None:
+                    row.started_at = func.now()
+            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def count_active_runs(self, user_id: str) -> int:
         async with AsyncSession(self.engine) as session:
@@ -428,7 +426,7 @@ class SQLiteStore(StateStore):
         await self._verify_fencing()
         async with AsyncSession(self.engine) as session, session.begin():
             # Store naive UTC datetime in SQLite
-            expires_at = datetime.utcnow() + timedelta(seconds=ttl_seconds)
+            expires_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=ttl_seconds)
             row = InterruptRow(
                 id=interrupt_id,
                 thread_id=thread_id,
@@ -467,21 +465,20 @@ class SQLiteStore(StateStore):
         response: dict[str, Any] | None,
     ) -> None:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                if status not in [InterruptStatus.RESOLVED, InterruptStatus.CANCELLED]:
-                    raise HarnessError(
-                        "INVALID_STATUS",
-                        f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
-                        409,
-                    )
-                result = await session.execute(
-                    update(InterruptRow)
-                    .where(InterruptRow.id == interrupt_id, InterruptRow.status == InterruptStatus.OPEN)
-                    .values(status=status, response_json=response, resolution_run_id=resolution_run_id)
+        async with AsyncSession(self.engine) as session, session.begin():
+            if status not in [InterruptStatus.RESOLVED, InterruptStatus.CANCELLED]:
+                raise HarnessError(
+                    "INVALID_STATUS",
+                    f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
+                    409,
                 )
-                if result.rowcount != 1:
-                    raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
+            result = await session.execute(
+                update(InterruptRow)
+                .where(InterruptRow.id == interrupt_id, InterruptRow.status == InterruptStatus.OPEN)
+                .values(status=status, response_json=response, resolution_run_id=resolution_run_id)
+            )
+            if result.rowcount != 1:
+                raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
 
     async def _update_interrupts_with_predicate(
         self,
@@ -489,28 +486,27 @@ class SQLiteStore(StateStore):
         update_values,
     ) -> list[InterruptRecord]:
         """Helper for shared select IDs -> conditional update -> fetch pattern."""
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                # First get the IDs
-                id_result = await session.execute(select(InterruptRow.id).where(*select_predicate))
-                ids = [row[0] for row in id_result]
+        async with AsyncSession(self.engine) as session, session.begin():
+            # First get the IDs
+            id_result = await session.execute(select(InterruptRow.id).where(*select_predicate))
+            ids = [row[0] for row in id_result]
 
-                if not ids:
-                    return []
+            if not ids:
+                return []
 
-                # Update with the same predicate to prevent race conditions
-                await session.execute(
-                    update(InterruptRow)
-                    .where(*select_predicate, InterruptRow.id.in_(ids))
-                    .values(update_values)
-                    .execution_options(synchronize_session=False)
-                )
+            # Update with the same predicate to prevent race conditions
+            await session.execute(
+                update(InterruptRow)
+                .where(*select_predicate, InterruptRow.id.in_(ids))
+                .values(update_values)
+                .execution_options(synchronize_session=False)
+            )
 
-                # Fetch the updated records
-                result = await session.execute(select(InterruptRow).where(InterruptRow.id.in_(ids)))
-                rows = result.scalars().all()
+            # Fetch the updated records
+            result = await session.execute(select(InterruptRow).where(InterruptRow.id.in_(ids)))
+            rows = result.scalars().all()
 
-                return [_interrupt_row_to_record(row) for row in rows]
+            return [_interrupt_row_to_record(row) for row in rows]
 
     async def expire_open_interrupts(self, now: datetime) -> list[InterruptRecord]:
         await self._verify_fencing()

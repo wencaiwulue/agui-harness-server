@@ -60,12 +60,10 @@ class KubernetesGVisorBackend:
         readiness_poll_interval: float | None = None
     ):
         # Validate first before setting defaults
-        if readiness_timeout is not None:
-            if not isinstance(readiness_timeout, (int, float)) or readiness_timeout <= 0:
-                raise ValueError("readiness_timeout must be a positive number")
-        if readiness_poll_interval is not None:
-            if not isinstance(readiness_poll_interval, (int, float)) or readiness_poll_interval <= 0:
-                raise ValueError("readiness_poll_interval must be a positive number")
+        if readiness_timeout is not None and (not isinstance(readiness_timeout, (int, float)) or readiness_timeout <= 0):
+            raise ValueError("readiness_timeout must be a positive number")
+        if readiness_poll_interval is not None and (not isinstance(readiness_poll_interval, (int, float)) or readiness_poll_interval <= 0):
+            raise ValueError("readiness_poll_interval must be a positive number")
 
         self.k8s = k8s
         self.namespace = namespace
@@ -236,7 +234,6 @@ class KubernetesGVisorBackend:
                         # Only set marker when actual approval_requested is received
                         if event.kind == "approval_requested":
                             received_approval_request = True
-                                return
         except (httpx.HTTPError, json.JSONDecodeError):
             code = "EXECUTION_UNKNOWN" if received_approval_request else "EXECUTION_LOST"
             message = "Execution state is unknown" if received_approval_request else "Runner execution was lost"

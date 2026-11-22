@@ -116,39 +116,38 @@ class InboxStore:
         Raises:
             FencedExecutionError: If the event is already claimed by another workflow
         """
-        async with AsyncSession(self.store.engine) as session:
-            async with session.begin():
-                # First get the current state
-                row = await session.get(InboxEventRow, event_id)
-                if row is None:
-                    return False
+        async with AsyncSession(self.store.engine) as session, session.begin():
+            # First get the current state
+            row = await session.get(InboxEventRow, event_id)
+            if row is None:
+                return False
 
-                # If workflow_run_id is None, just mark status as dispatched if not already in a terminal state
-                if workflow_run_id is None:
-                    if row.status not in ("dispatched", "running", "done", "error", "cancelled"):
-                        row.status = "dispatched"
-                        # Do NOT set workflow_run_id - leaves it for mark_running to claim
-                    return True
-
-                # Check if already claimed by another workflow
-                if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
-                    raise FencedExecutionError(
-                        f"Event {event_id} already claimed by workflow {row.workflow_run_id}"
-                    )
-
-                # Update if not already dispatched or same workflow
+            # If workflow_run_id is None, just mark status as dispatched if not already in a terminal state
+            if workflow_run_id is None:
                 if row.status not in ("dispatched", "running", "done", "error", "cancelled"):
                     row.status = "dispatched"
-                    row.workflow_run_id = workflow_run_id
-                elif row.workflow_run_id == workflow_run_id:
-                    # Same workflow - okay, no change needed
-                    pass
-                else:
-                    raise FencedExecutionError(
-                        f"Event {event_id} already claimed by workflow {row.workflow_run_id}"
-                    )
-
+                    # Do NOT set workflow_run_id - leaves it for mark_running to claim
                 return True
+
+            # Check if already claimed by another workflow
+            if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
+                raise FencedExecutionError(
+                    f"Event {event_id} already claimed by workflow {row.workflow_run_id}"
+                )
+
+            # Update if not already dispatched or same workflow
+            if row.status not in ("dispatched", "running", "done", "error", "cancelled"):
+                row.status = "dispatched"
+                row.workflow_run_id = workflow_run_id
+            elif row.workflow_run_id == workflow_run_id:
+                # Same workflow - okay, no change needed
+                pass
+            else:
+                raise FencedExecutionError(
+                    f"Event {event_id} already claimed by workflow {row.workflow_run_id}"
+                )
+
+            return True
 
     async def mark_running(self, event_id: str, workflow_run_id: str) -> bool:
         """Mark an event as running (execution started).
@@ -165,23 +164,22 @@ class InboxStore:
         Raises:
             FencedExecutionError: If the workflow_run_id doesn't match
         """
-        async with AsyncSession(self.store.engine) as session:
-            async with session.begin():
-                row = await session.get(InboxEventRow, event_id)
-                if row is None:
-                    return False
+        async with AsyncSession(self.store.engine) as session, session.begin():
+            row = await session.get(InboxEventRow, event_id)
+            if row is None:
+                return False
 
-                if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
-                    raise FencedExecutionError(
-                        f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
-                    )
+            if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
+                raise FencedExecutionError(
+                    f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
+                )
 
-                # Update - set to running and record started_at
-                row.status = "running"
-                row.workflow_run_id = workflow_run_id  # Claim if not already claimed
-                row.started_at = func.now()
+            # Update - set to running and record started_at
+            row.status = "running"
+            row.workflow_run_id = workflow_run_id  # Claim if not already claimed
+            row.started_at = func.now()
 
-                return True
+            return True
 
     async def mark_done(self, event_id: str, workflow_run_id: str) -> bool:
         """Mark an event as done (successful execution).
@@ -456,7 +454,7 @@ class InboxStore:
         # Parse run_at once for available_at
         available_at = None
         try:
-            dt = datetime.fromisoformat(run_at.replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(run_at)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=UTC)
             available_at = dt
