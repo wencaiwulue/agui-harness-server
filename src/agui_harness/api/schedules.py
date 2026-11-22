@@ -3,7 +3,7 @@ import secrets
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
-from temporalio.exceptions import WorkflowAlreadyStartedError, TemporalError
+from temporalio.exceptions import TemporalError, WorkflowAlreadyStartedError
 
 from agui_harness.api.auth import current_user
 from agui_harness.errors import HarnessError

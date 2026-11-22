@@ -187,7 +187,7 @@ class RunService:
                 thread.model,
                 lease,
             )
-        except (OSError, ValueError, TypeError, AttributeError, LookupError) as error:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError):
             if session is not None:
                 with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, LookupError):
                     await self.execution.close(session)

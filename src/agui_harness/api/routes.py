@@ -4,6 +4,7 @@ import json
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
+from temporalio.exceptions import TemporalError
 
 from agui_harness.agui.sse import EventStreamer, SseEncoder
 from agui_harness.agui.sse_heartbeat import with_sse_heartbeat
@@ -11,7 +12,6 @@ from agui_harness.api.auth import current_user
 from agui_harness.api.schemas import RunAgentInput
 from agui_harness.domain import Engine, RunStatus
 from agui_harness.errors import HarnessError
-from temporalio.exceptions import TemporalError
 
 router = APIRouter()
 
