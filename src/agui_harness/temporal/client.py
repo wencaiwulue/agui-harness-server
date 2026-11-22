@@ -60,7 +60,7 @@ async def dispatch_inbox_event(
     # Try to dispatch to Temporal
     try:
         await start_or_signal(client, workflow_type, temporal_event, task_queue)
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError, LookupError):
         raise HarnessError(
             "TEMPORAL_UNAVAILABLE",
             "Event accepted but processing temporarily unavailable",
