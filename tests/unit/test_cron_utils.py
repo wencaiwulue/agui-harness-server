@@ -62,11 +62,11 @@ def test_cron_event_id_deterministic():
     assert event_id1 == event_id2
 
     # Different user gives different event ID
-    next_time3, event_id3 = next_cron_time("0 3 * * *", now, "bob", "t1")
+    _next_time3, event_id3 = next_cron_time("0 3 * * *", now, "bob", "t1")
     assert event_id3 != event_id1
 
     # Different thread gives different event ID
-    next_time4, event_id4 = next_cron_time("0 3 * * *", now, "alice", "t2")
+    _next_time4, event_id4 = next_cron_time("0 3 * * *", now, "alice", "t2")
     assert event_id4 != event_id1
 
 

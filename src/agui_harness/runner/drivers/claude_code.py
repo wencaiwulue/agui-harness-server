@@ -218,9 +218,8 @@ class ClaudeCodeDriver(BaseDriver):
                     )
                 )
             # Convert TextBlock to text_delta
-            elif isinstance(block, TextBlock):
-                if block.text:
-                    await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
+            elif isinstance(block, TextBlock) and block.text:
+                await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
 
     async def _convert_user_message(self, msg: UserMessage) -> None:
         """Convert a UserMessage to EngineEvents.
@@ -256,9 +255,8 @@ class ClaudeCodeDriver(BaseDriver):
                         )
                     )
                 # Convert TextBlock to text_delta
-                elif isinstance(block, TextBlock):
-                    if block.text:
-                        await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
+                elif isinstance(block, TextBlock) and block.text:
+                    await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
 
     async def _convert_result_message(self, msg: ResultMessage) -> None:
         """Convert a ResultMessage to EngineEvents.

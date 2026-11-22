@@ -26,9 +26,8 @@ async def _wait_for_processed(handle, expected_count, expected_status=None):
     for _ in range(30):
         last_status = await handle.query("last_status")
         processed_count = await handle.query("processed_event_count")
-        if processed_count == expected_count:
-            if expected_status is None or last_status == expected_status:
-                break
+        if processed_count == expected_count and (expected_status is None or last_status == expected_status):
+            break
         await asyncio.sleep(0.1)
     return last_status, processed_count
 
@@ -49,8 +48,8 @@ async def test_prompt_workflow_executes_activity():
 
     event = {"event_id": "e1", "user_id": "alice", "thread_id": "t1", "run_id": "r1", "event_type": "prompt", "payload": {"request": {}, "request_hash": "h1"}}
 
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
+    async with await WorkflowEnvironment.start_time_skipping() as env, \
+               Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
             handle = await env.client.start_workflow(AgentThreadWorkflow.run, event, id="alice:t1", task_queue="agui-test")
 
             # Poll for first event to complete (don't await handle.result() - workflow is persistent)
@@ -87,8 +86,8 @@ async def test_workflow_handles_unsupported_event_type():
 
     event = {"event_id": "e1", "user_id": "alice", "thread_id": "t1", "run_id": "r1", "event_type": "unsupported", "payload": {"request": {}, "request_hash": "h1"}}
 
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
+    async with await WorkflowEnvironment.start_time_skipping() as env, \
+               Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
             handle = await env.client.start_workflow(AgentThreadWorkflow.run, event, id="alice:t1", task_queue="agui-test")
 
             # Poll for event to complete with FAILED status
@@ -159,7 +158,7 @@ async def test_task_12b2_e2e_with_real_store_and_inbox():
     assert not duplicate
     assert inbox_event["payload_json"]["request"] == raw_request
     assert "request_hash" in inbox_event["payload_json"]
-    request_hash = inbox_event["payload_json"]["request_hash"]
+    inbox_event["payload_json"]["request_hash"]
 
     # Requirement 2: Verify no workflow_run_id is set yet (no false fencing)
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -33,9 +33,8 @@ async def _wait_for_processed(handle, expected_count, expected_status=None):
     for _ in range(50):
         last_status = await handle.query("last_status")
         processed_count = await handle.query("processed_event_count")
-        if processed_count >= expected_count:
-            if expected_status is None or last_status == expected_status:
-                break
+        if processed_count >= expected_count and (expected_status is None or last_status == expected_status):
+            break
         await asyncio.sleep(0.05)
     return last_status, processed_count
 
@@ -298,8 +297,8 @@ def test_api_create_schedule_validation():
     client = TestClient(app)
 
     # Mock the ensure_thread_workflow and start_workflow
-    with patch("agui_harness.api.schedules.ensure_thread_workflow", new_callable=AsyncMock):
-        with patch.object(app.state.temporal_client, "start_workflow", new_callable=AsyncMock):
+    with patch("agui_harness.api.schedules.ensure_thread_workflow", new_callable=AsyncMock), \
+         patch.object(app.state.temporal_client, "start_workflow", new_callable=AsyncMock):
             # Missing X-User-ID header
             response = client.post("/v1/schedules", json={
                 "thread_id": "t1",

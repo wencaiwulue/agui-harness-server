@@ -95,9 +95,8 @@ class ApprovalService:
                 payload = decision.get("payload", {})
                 if "approved" not in payload or not isinstance(payload["approved"], bool):
                     raise HarnessError("INVALID_RESUME", "resolved requires boolean approved value", 409)
-            elif status == "cancelled":
-                if decision.get("payload"):
-                    raise HarnessError("INVALID_RESUME", "cancelled must not carry decision payload", 409)
+            elif status == "cancelled" and decision.get("payload"):
+                raise HarnessError("INVALID_RESUME", "cancelled must not carry decision payload", 409)
 
         # 9. Check execution state
         if thread_id not in self.runs.execution_for:

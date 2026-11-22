@@ -57,8 +57,8 @@ async def test_fencing_blocks_stale_workflow_run_updates():
     clear_fencing_context()
 
     # Now should succeed without fencing context
-    thread = await store.create_thread("thread-2", "alice", "workspace-1", Engine.CLAUDE_CODE, None)
-    assert thread is not None
+    _thread = await store.create_thread("thread-2", "alice", "workspace-1", Engine.CLAUDE_CODE, None)
+    assert _thread is not None
 
     await store.close()
 
@@ -114,7 +114,7 @@ async def test_fencing_applies_to_all_state_changes():
 
     # Create initial data with no fencing
     clear_fencing_context()
-    thread = await store.create_thread("thread-1", "alice", "workspace-1", Engine.CLAUDE_CODE, None)
+    await store.create_thread("thread-1", "alice", "workspace-1", Engine.CLAUDE_CODE, None)
     run = await store.create_run("run-1", "thread-1", RunKind.PROMPT, "hash-1")
 
     # Now set stale fencing context
@@ -190,7 +190,7 @@ def test_app_lifespan_skips_reconcile_in_always_on_mode():
     recovery.stop_background_tasks = AsyncMock()
 
     # Create app
-    app = create_app(runs=runs, approvals=MagicMock(), recovery=recovery)
+    _app = create_app(runs=runs, approvals=MagicMock(), recovery=recovery)
 
     # Verify reconcile was NOT called during app creation
     # (The lifespan runs when the app starts, but create_app just sets it up)

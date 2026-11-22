@@ -524,7 +524,7 @@ def test_network_policies_no_0_0_0_0_for_k8s_api_without_private_restriction() -
             continue
         if doc.get("kind") == "NetworkPolicy":
             metadata = doc.get("metadata", {})
-            name = metadata.get("name", "")
+            metadata.get("name", "")
             spec = doc.get("spec", {})
             egress = spec.get("egress", [])
             for rule in egress:

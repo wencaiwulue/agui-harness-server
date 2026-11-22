@@ -97,7 +97,7 @@ def test_multiturn_uses_native_session_reference(client, fake_execution, store):
 
     # Check that we have at least one session stored
     assert len(fake_execution.sessions) >= 1
-    session1 = fake_execution.sessions[0]
+    _session1 = fake_execution.sessions[0]
 
     # Check that the native session ref was set by the event
     # The session in memory should have the native_ref from the session_ref event
@@ -172,7 +172,7 @@ def test_partial_resume_does_not_start_execution(client, fake_execution):
     resume_payload["threadId"] = "approval-thread"
     resume_payload["runId"] = "partial-resume-1"
 
-    response = client.post(
+    client.post(
         "/v1/agui/runs",
         headers={"X-User-ID": "alice"},
         json=resume_payload
@@ -222,7 +222,6 @@ def test_allow_decision_resumes_and_completes(client, fake_execution, store):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
-    starts_before = fake_execution.start_calls
 
     # Resume with ALLOW decision through public API
     resume_payload = {
@@ -315,7 +314,6 @@ def test_cancel_endpoint_stops_execution(client, fake_execution, store):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
-    close_calls_before = fake_execution.close_calls
 
     # Cancel through the public API endpoint
     cancel_response = client.post(
@@ -353,7 +351,7 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
 
     # Manually expire Alice's interrupt (simulate timeout)
     import asyncio
-    expired = asyncio.get_event_loop().run_until_complete(
+    asyncio.get_event_loop().run_until_complete(
         approval_service.expire_due(datetime.now(UTC) + timedelta(hours=1))
     )
 
@@ -374,7 +372,7 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
 
     # This should fail - can't resume expired interrupt
     # The API will return 200 OK but the event stream will have an error
-    response2 = client.post(
+    client.post(
         "/v1/agui/runs",
         headers={"X-User-ID": "alice"},
         json=resume_payload

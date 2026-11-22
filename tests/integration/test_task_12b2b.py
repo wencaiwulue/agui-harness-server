@@ -44,9 +44,8 @@ async def _wait_for_processed(handle, expected_count, expected_status=None, time
         try:
             last_status = await handle.query("last_status")
             processed_count = await handle.query("processed_event_count")
-            if processed_count == expected_count:
-                if expected_status is None or last_status == expected_status:
-                    break
+            if processed_count == expected_count and (expected_status is None or last_status == expected_status):
+                break
         except Exception:
             pass
         await asyncio.sleep(0.1)
@@ -236,7 +235,7 @@ async def test_inbox_recovery_service_recovers_pending_event_with_real_workflow(
 
             # Verify workflow processed count didn't increase (no duplicate)
             await asyncio.sleep(0.5)  # Give time if something was going to happen
-            second_status, second_count = await _wait_for_processed(handle, 1)
+            _second_status, second_count = await _wait_for_processed(handle, 1)
             assert second_count == 1  # Still 1, no duplicate
 
             # Verify inbox still done
@@ -555,12 +554,11 @@ async def test_activity_handle_submit_cancel_distinguishes_workflow_cancellation
             await asyncio.sleep(1.0)
 
             # Now cancel the WORKFLOW itself (cleanup cancellation - this terminates it)
-            workflow_cancelled = False
             try:
                 await handle.cancel()
                 await asyncio.wait_for(handle.result(), timeout=5.0)
             except TemporalCancelledError:
-                workflow_cancelled = True
+                pass
             except Exception:
                 # Workflow might have already completed
                 pass
@@ -762,7 +760,7 @@ async def test_always_on_missing_dependencies_fails_clearly():
         assert error_json["code"] in ("TEMPORAL_UNAVAILABLE", "INTERNAL_ERROR")
 
     # Verify run was NOT created via legacy path (inbox event may exist but not dispatched)
-    run_check = await store.get_run("r-missing-1")
+    await store.get_run("r-missing-1")
     # The run might or might not exist depending on timing, but the key is we
     # didn't silently fall back - we gave a clear error
 
@@ -787,7 +785,7 @@ async def test_cancel_endpoint_returns_202_in_always_on_mode():
     await store.create_thread("t1", "alice", "default", Engine.CLAUDE_CODE, None)
 
     # Create a run
-    run = await store.create_run("r1", "t1", RunKind.PROMPT, "hash1")
+    await store.create_run("r1", "t1", RunKind.PROMPT, "hash1")
     await store.set_run_status("r1", RunStatus.RUNNING)
 
     # Create settings with always_on_enabled=True
@@ -803,14 +801,14 @@ async def test_cancel_endpoint_returns_202_in_always_on_mode():
 
     # Mock Temporal client
     from unittest.mock import MagicMock
-    mock_client = MagicMock()
+    MagicMock()
 
     # Mock dependencies
     execution = FakeExecutionBackend([])
     credentials = FakeCredentialBroker()
     workspace_provider = PvcWorkspaceProvider(pvc_prefix="ah-test", named={})
     runs = RunService(store, execution, credentials, workspace_provider, settings)
-    approvals = ApprovalService(store, runs, execution, credentials)
+    ApprovalService(store, runs, execution, credentials)
 
     # Directly test cancel event creation logic
     cancel_raw = {"threadId": "t1", "runId": "r1"}

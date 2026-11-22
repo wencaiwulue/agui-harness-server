@@ -196,31 +196,30 @@ class InboxStore:
         Raises:
             FencedExecutionError: If the workflow_run_id doesn't match
         """
-        async with AsyncSession(self.store.engine) as session:
-            async with session.begin():
-                row = await session.get(InboxEventRow, event_id)
-                if row is None:
-                    return False
+        async with AsyncSession(self.store.engine) as session, session.begin():
+            row = await session.get(InboxEventRow, event_id)
+            if row is None:
+                return False
 
-                if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
-                    raise FencedExecutionError(
-                        f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
-                    )
+            if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
+                raise FencedExecutionError(
+                    f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
+                )
 
-                # Check if already in terminal state with same token - allow idempotent
-                if row.status in ("done", "error", "cancelled"):
-                    if row.workflow_run_id == workflow_run_id:
-                        return True
-                    raise FencedExecutionError(
-                        f"Event {event_id} already in terminal state by workflow {row.workflow_run_id}"
-                    )
+            # Check if already in terminal state with same token - allow idempotent
+            if row.status in ("done", "error", "cancelled"):
+                if row.workflow_run_id == workflow_run_id:
+                    return True
+                raise FencedExecutionError(
+                    f"Event {event_id} already in terminal state by workflow {row.workflow_run_id}"
+                )
 
-                # Update - set to done and record finished_at
-                row.status = "done"
-                row.workflow_run_id = workflow_run_id
-                row.finished_at = func.now()
+            # Update - set to done and record finished_at
+            row.status = "done"
+            row.workflow_run_id = workflow_run_id
+            row.finished_at = func.now()
 
-                return True
+            return True
 
     async def mark_error(self, event_id: str, workflow_run_id: str, error_code: str) -> bool:
         """Mark an event as error (execution failed).
@@ -238,32 +237,31 @@ class InboxStore:
         Raises:
             FencedExecutionError: If the workflow_run_id doesn't match
         """
-        async with AsyncSession(self.store.engine) as session:
-            async with session.begin():
-                row = await session.get(InboxEventRow, event_id)
-                if row is None:
-                    return False
+        async with AsyncSession(self.store.engine) as session, session.begin():
+            row = await session.get(InboxEventRow, event_id)
+            if row is None:
+                return False
 
-                if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
-                    raise FencedExecutionError(
-                        f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
-                    )
+            if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
+                raise FencedExecutionError(
+                    f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
+                )
 
-                # Check if already in terminal state with same token - allow idempotent
-                if row.status in ("done", "error", "cancelled"):
-                    if row.workflow_run_id == workflow_run_id:
-                        return True
-                    raise FencedExecutionError(
-                        f"Event {event_id} already in terminal state by workflow {row.workflow_run_id}"
-                    )
+            # Check if already in terminal state with same token - allow idempotent
+            if row.status in ("done", "error", "cancelled"):
+                if row.workflow_run_id == workflow_run_id:
+                    return True
+                raise FencedExecutionError(
+                    f"Event {event_id} already in terminal state by workflow {row.workflow_run_id}"
+                )
 
-                # Update - set to error and record finished_at
-                row.status = "error"
-                row.workflow_run_id = workflow_run_id
-                row.error_code = error_code
-                row.finished_at = func.now()
+            # Update - set to error and record finished_at
+            row.status = "error"
+            row.workflow_run_id = workflow_run_id
+            row.error_code = error_code
+            row.finished_at = func.now()
 
-                return True
+            return True
 
     async def mark_cancelled(self, event_id: str, workflow_run_id: str) -> bool:
         """Mark an event as cancelled (execution cancelled).
@@ -280,31 +278,30 @@ class InboxStore:
         Raises:
             FencedExecutionError: If the workflow_run_id doesn't match
         """
-        async with AsyncSession(self.store.engine) as session:
-            async with session.begin():
-                row = await session.get(InboxEventRow, event_id)
-                if row is None:
-                    return False
+        async with AsyncSession(self.store.engine) as session, session.begin():
+            row = await session.get(InboxEventRow, event_id)
+            if row is None:
+                return False
 
-                if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
-                    raise FencedExecutionError(
-                        f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
-                    )
+            if row.workflow_run_id is not None and row.workflow_run_id != workflow_run_id:
+                raise FencedExecutionError(
+                    f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
+                )
 
-                # Check if already in terminal state with same token - allow idempotent
-                if row.status in ("done", "error", "cancelled"):
-                    if row.workflow_run_id == workflow_run_id:
-                        return True
-                    raise FencedExecutionError(
-                        f"Event {event_id} already in terminal state by workflow {row.workflow_run_id}"
-                    )
+            # Check if already in terminal state with same token - allow idempotent
+            if row.status in ("done", "error", "cancelled"):
+                if row.workflow_run_id == workflow_run_id:
+                    return True
+                raise FencedExecutionError(
+                    f"Event {event_id} already in terminal state by workflow {row.workflow_run_id}"
+                )
 
-                # Update - set to cancelled and record finished_at
-                row.status = "cancelled"
-                row.workflow_run_id = workflow_run_id
-                row.finished_at = func.now()
+            # Update - set to cancelled and record finished_at
+            row.status = "cancelled"
+            row.workflow_run_id = workflow_run_id
+            row.finished_at = func.now()
 
-                return True
+            return True
 
     async def verify_fencing(self, event_id: str | None) -> None:
         """Verify that the current fencing context matches the event.
@@ -321,7 +318,7 @@ class InboxStore:
         if event_id is None:
             return
 
-        ctx_event_id, ctx_workflow_run_id = get_fencing_context()
+        _ctx_event_id, ctx_workflow_run_id = get_fencing_context()
         if ctx_workflow_run_id is None:
             return
 

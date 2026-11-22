@@ -38,7 +38,7 @@ async def test_memory_search_is_scoped_to_user_and_active_version():
         doc1 = await service.write_memory(
             "alice", "t1", "instruction", "use pytest", [0.0] * 1024
         )
-        doc2 = await service.write_memory(
+        await service.write_memory(
             "bob", "t1", "instruction", "do not share", [0.0] * 1024
         )
 

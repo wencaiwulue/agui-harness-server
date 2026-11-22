@@ -465,7 +465,6 @@ class MemoryService:
 
         # Now do the write transaction with advisory lock
         curated_version = 0
-        curated_doc_id = None
 
         async with self._session_factory() as session, session.begin():
             # Try to get PostgreSQL advisory lock if using PostgreSQL

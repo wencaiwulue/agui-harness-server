@@ -118,7 +118,6 @@ async def test_postgres_concurrent_webhook_inserts(postgres_store):
     request_hash = "hash-concurrent"
     prompt = "test concurrent webhook"
 
-    results = []
     tasks = []
 
     async def webhook_task(task_id):

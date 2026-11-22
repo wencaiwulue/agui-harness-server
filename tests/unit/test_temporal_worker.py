@@ -329,10 +329,10 @@ async def test_main_correctly_wires_memory_service():
          patch("agui_harness.temporal.worker.MemoryService", side_effect=mock_memory_service), \
          patch("agui_harness.temporal.worker.LiteLLMSummaryClient", side_effect=mock_litellm_client), \
          patch("agui_harness.temporal.worker.configure_services") as mock_configure, \
-         patch("agui_harness.temporal.worker.configure_curation_service") as mock_configure_curation, \
+         patch("agui_harness.temporal.worker.configure_curation_service"), \
          patch("agui_harness.temporal.worker.Client") as mock_client_class, \
          patch("agui_harness.temporal.worker.Worker") as mock_worker_class, \
-         patch("agui_harness.temporal.worker._discovery_loop") as mock_discovery:
+         patch("agui_harness.temporal.worker._discovery_loop"):
 
         # Setup mocks
         mock_runs = MagicMock()

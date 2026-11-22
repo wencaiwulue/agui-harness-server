@@ -17,9 +17,8 @@ async def _wait_for_processed(handle, expected_count, expected_status=None):
     for _ in range(30):
         last_status = await handle.query("last_status")
         processed_count = await handle.query("processed_event_count")
-        if processed_count == expected_count:
-            if expected_status is None or last_status == expected_status:
-                break
+        if processed_count == expected_count and (expected_status is None or last_status == expected_status):
+            break
         await asyncio.sleep(0.1)
     return last_status, processed_count
 
@@ -78,8 +77,8 @@ async def test_followup_timer_does_not_block_later_events():
 
     configure_services(FakeRunService(), SimpleNamespace())
 
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
+    async with await WorkflowEnvironment.start_time_skipping() as env, \
+               Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
             # 1. Submit a follow-up event scheduled for 1 hour in the future
             future_time = datetime.now(UTC) + timedelta(hours=1)
             followup_event = {
@@ -140,8 +139,8 @@ async def test_followup_timer_with_time_advance():
 
     configure_services(FakeRunService(), SimpleNamespace())
 
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
+    async with await WorkflowEnvironment.start_time_skipping() as env, \
+               Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
             # 1. Start workflow with no initial event
             handle = await env.client.start_workflow(
                 AgentThreadWorkflow.run,
@@ -220,8 +219,8 @@ async def test_followup_due_event_processing():
 
     configure_services(FakeRunService(), SimpleNamespace())
 
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
+    async with await WorkflowEnvironment.start_time_skipping() as env, \
+               Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
             # Start workflow with a followup_due event directly
             event = {
                 "event_id": "e1",

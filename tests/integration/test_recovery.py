@@ -278,7 +278,7 @@ def test_fresh_database_migration_before_reconciliation():
 
     # Build services normally (the create_app lifespan would run migrate first)
     # but let's explicitly test the ordering ourselves to be safe
-    runs, approvals, recovery = build_services(settings)
+    runs, _approvals, recovery = build_services(settings)
 
     # Verify we have the store attribute and can call migrate() without errors
     assert hasattr(runs, 'store')
