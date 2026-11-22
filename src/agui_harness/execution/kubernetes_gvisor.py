@@ -234,6 +234,8 @@ class KubernetesGVisorBackend:
                         # Only set marker when actual approval_requested is received
                         if event.kind == "approval_requested":
                             received_approval_request = True
+                            # Stop streaming after approval_requested - driver pauses for approval
+                            return
         except (httpx.HTTPError, json.JSONDecodeError):
             code = "EXECUTION_UNKNOWN" if received_approval_request else "EXECUTION_LOST"
             message = "Execution state is unknown" if received_approval_request else "Runner execution was lost"

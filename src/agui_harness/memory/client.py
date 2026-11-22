@@ -85,8 +85,8 @@ class LiteLLMSummaryClient:
                 response.raise_for_status()
                 data = response.json()
                 return data["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError, LookupError):
-            # Never expose exception details
+        except Exception:  # noqa: BLE001
+            # Never expose exception details - SDK wrapper, need to catch all
             raise RuntimeError("MEMORY_MODEL_ERROR")
 
     async def embed(self, text: str) -> Sequence[float]:
@@ -107,8 +107,8 @@ class LiteLLMSummaryClient:
                 response.raise_for_status()
                 data = response.json()
                 return data["data"][0]["embedding"]
-        except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError, LookupError):
-            # Never expose exception details
+        except Exception:  # noqa: BLE001
+            # Never expose exception details - SDK wrapper, need to catch all
             raise RuntimeError("MEMORY_MODEL_ERROR")
 
 
