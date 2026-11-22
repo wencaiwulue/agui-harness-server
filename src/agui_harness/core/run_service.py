@@ -5,6 +5,8 @@ import contextlib
 from collections.abc import AsyncIterator
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from agui_harness.agui.events import AguiMapper
 from agui_harness.agui.sse import EventStreamer
 from agui_harness.config import Settings
@@ -187,14 +189,14 @@ class RunService:
                 thread.model,
                 lease,
             )
-        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
             if session is not None:
-                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, LookupError):
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                     await self.execution.close(session)
             if lease is not None:
                 try:
                     await self.credentials.revoke(lease)
-                except (OSError, ValueError, TypeError, AttributeError, LookupError):
+                except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                     pass
                 else:
                     await self.store.revoke_lease(lease.provider_ref)
@@ -295,7 +297,7 @@ class RunService:
             if not current_run or current_run.status != RunStatus.CANCELLED:
                 await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
                 await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
             # Check if already cancelled before setting FAILED
             current_run = await self.store.get_run(run.id)
             if not current_run or current_run.status != RunStatus.CANCELLED:
@@ -348,13 +350,13 @@ class RunService:
                 existing_run.thread_id
             )
             for session in active_sessions:
-                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, LookupError):
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                     await self.execution.close(session)
-                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, LookupError):
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                     await self.store.complete_execution_session(
                         session.id, ExecutionSessionStatus.FAILED
                     )
-        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
             pass
 
         try:
@@ -362,11 +364,11 @@ class RunService:
                 existing_run.thread_id
             )
             for lease in active_leases:
-                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, LookupError):
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                     await self.credentials.revoke(lease)
-                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, LookupError):
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                     await self.store.revoke_lease(lease.provider_ref)
-        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
             pass
 
         # Mark the run as failed with EXECUTION_UNKNOWN
@@ -436,7 +438,7 @@ class RunService:
         except HarnessError as error:
             await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
             await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR", preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:
