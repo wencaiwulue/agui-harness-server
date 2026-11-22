@@ -1,4 +1,5 @@
 import re
+import contextlib
 
 from fastapi import Request
 
@@ -14,14 +15,11 @@ def current_user(request: Request) -> str:
         app = request.scope["app"]
         if hasattr(app, "state") and hasattr(app.state, "settings"):
             # Make sure we can safely get user_header (avoid issues with mocks)
-            try:
+            with contextlib.suppress(AttributeError, TypeError):
                 candidate = getattr(app.state.settings, "user_header", header_name)
                 # Make sure it's a string before using
                 if isinstance(candidate, str):
                     header_name = candidate
-            except Exception:
-                # Fall back to default if anything goes wrong
-                pass
 
     value = request.headers.get(header_name, "")
     if not USER_ID.fullmatch(value):
