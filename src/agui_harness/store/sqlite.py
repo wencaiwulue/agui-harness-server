@@ -38,6 +38,10 @@ from agui_harness.store.models import (
 
 
 def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
+    # expires_at is not nullable in the model
+    expires_at = row.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
     return InterruptRecord(
         id=row.id,
         thread_id=row.thread_id,
@@ -47,7 +51,7 @@ def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
         request=row.request_json,
         response=row.response_json,
         status=row.status,
-        expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at else None,
+        expires_at=expires_at,
         resolution_run_id=row.resolution_run_id,
     )
 
@@ -224,11 +228,12 @@ class SQLiteStore(StateStore):
     async def append_event(self, run: Run, event_type: str, payload: dict[str, Any]) -> StoredEvent:
         await self._verify_fencing()
         async with AsyncSession(self.engine) as session, session.begin():
-            next_seq = await session.scalar(
+            next_seq_val = await session.scalar(
                 select(func.coalesce(func.max(EventRow.seq), 0) + 1).where(
                     EventRow.thread_id == run.thread_id
                 )
             )
+            next_seq = next_seq_val or 0
             row = EventRow(
                 thread_id=run.thread_id,
                 run_id=run.id,
@@ -471,13 +476,15 @@ class SQLiteStore(StateStore):
                     f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
                     409,
                 )
-            result = await session.execute(
-                update(InterruptRow)
-                .where(InterruptRow.id == interrupt_id, InterruptRow.status == InterruptStatus.OPEN)
-                .values(status=status, response_json=response, resolution_run_id=resolution_run_id)
-            )
-            if result.rowcount != 1:
+            # Load the row first to check status and update
+            row = await session.get(InterruptRow, interrupt_id)
+            if row is None:
                 raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
+            if row.status != InterruptStatus.OPEN:
+                raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
+            row.status = status
+            row.response_json = response
+            row.resolution_run_id = resolution_run_id
 
     async def _update_interrupts_with_predicate(
         self,

@@ -58,6 +58,13 @@ def _build_payload_envelope(
     return envelope
 
 
+def _ensure_dict(request: Any) -> dict[str, Any]:
+    """Ensure the request is a dict, wrap if necessary."""
+    if isinstance(request, dict):
+        return request
+    return {"prompt": request}
+
+
 class InboxStore:
     """Store for inbox events with deduplication and durability guarantees."""
 
@@ -357,7 +364,8 @@ class InboxStore:
             run_id = uuid.uuid4().hex
 
         # Build the normalized request if not provided
-        if normalized_request is None:
+        request_payload: Any = normalized_request
+        if request_payload is None:
             # Try to normalize, but fall back to prompt directly if that fails
             thread = await self.store.get_thread(thread_id)
             if thread:
@@ -365,7 +373,7 @@ class InboxStore:
                     from agui_harness.temporal.requests import (
                         normalize_to_run_agent_input,
                     )
-                    normalized_request = normalize_to_run_agent_input(
+                    request_payload = normalize_to_run_agent_input(
                         prompt=prompt,
                         thread_id=thread_id,
                         run_id=run_id,
@@ -375,14 +383,16 @@ class InboxStore:
                     )
                 except (TypeError, ValueError, AttributeError):
                     # If normalization fails, use prompt directly
-                    normalized_request = prompt
+                    request_payload = prompt
             else:
                 # Fallback: just use prompt directly
-                normalized_request = prompt
+                request_payload = prompt
+        else:
+            request_payload = normalized_request
 
         # Build the payload envelope
         payload_json = _build_payload_envelope(
-            request=normalized_request,
+            request=_ensure_dict(request_payload),
             request_hash=request_hash
         )
 
@@ -459,14 +469,15 @@ class InboxStore:
             pass
 
         # Build the normalized request if not provided
-        if normalized_request is None:
+        request_payload: Any = normalized_request
+        if request_payload is None:
             thread = await self.store.get_thread(thread_id)
             if thread:
                 try:
                     from agui_harness.temporal.requests import (
                         normalize_to_run_agent_input,
                     )
-                    normalized_request = normalize_to_run_agent_input(
+                    request_payload = normalize_to_run_agent_input(
                         prompt=prompt,
                         thread_id=thread_id,
                         run_id=actual_run_id,
@@ -476,13 +487,15 @@ class InboxStore:
                     )
                 except (TypeError, ValueError, AttributeError):
                     # If normalization fails, use prompt directly
-                    normalized_request = prompt
+                    request_payload = prompt
             else:
-                normalized_request = prompt
+                request_payload = prompt
+        else:
+            request_payload = normalized_request
 
         # Build the payload envelope with run_at
         payload_json = _build_payload_envelope(
-            request=normalized_request,
+            request=_ensure_dict(request_payload),
             request_hash=request_hash,
             run_at=run_at
         )

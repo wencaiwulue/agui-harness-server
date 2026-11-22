@@ -50,7 +50,12 @@ class StateStore(ABC):
 
     @abstractmethod
     async def set_run_status(
-        self, run_id: str, status: RunStatus, error_code: str | None = None
+        self,
+        run_id: str,
+        status: RunStatus,
+        error_code: str | None = None,
+        *,
+        preserve_cancelled: bool = False
     ) -> Run:
         """Update run status."""
 

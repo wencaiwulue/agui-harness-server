@@ -5,8 +5,10 @@ existing tables and migrations.
 """
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Any, Optional, Sequence, Type, Union
+
 from sqlalchemy import (
-    Column,
     DateTime,
     ForeignKey,
     Integer,
@@ -15,7 +17,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Text as SA_Text
 from sqlalchemy.types import TypeDecorator
 
@@ -23,13 +25,14 @@ from agui_harness.store.models import Base
 
 # Vector type is only available when pgvector is installed;
 # make it optional so SQLite can function without it.
+HAS_PGVECTOR = False
+_Vector: Optional[Type[Any]] = None
 try:
-    from pgvector.sqlalchemy import Vector
+    from pgvector.sqlalchemy import Vector  # type: ignore[import]
     HAS_PGVECTOR = True
+    _Vector = Vector
 except ImportError:
-    # Define a placeholder for type checking/importability
-    Vector = None
-    HAS_PGVECTOR = False
+    pass
 
 
 class JSONType(TypeDecorator):
@@ -71,10 +74,10 @@ class VectorType(TypeDecorator):
         super().__init__()
 
     def load_dialect_impl(self, dialect):
-        if dialect.name == "postgresql" and HAS_PGVECTOR and Vector is not None:
+        if dialect.name == "postgresql" and HAS_PGVECTOR and _Vector is not None:
             if self.dimensions:
-                return dialect.type_descriptor(Vector(self.dimensions))
-            return dialect.type_descriptor(Vector)
+                return dialect.type_descriptor(_Vector(self.dimensions))
+            return dialect.type_descriptor(_Vector)
         return dialect.type_descriptor(SA_Text())
 
     def process_bind_param(self, value, dialect):
@@ -102,20 +105,24 @@ class MemoryDocumentRow(Base):
     """
     __tablename__ = "memory_documents"
 
-    id = Column(String, primary_key=True)
-    user_id = Column(String, nullable=False, index=True)
-    thread_id = Column(String, nullable=True, index=True)
-    kind = Column(String, nullable=False)  # instruction/note/progress
-    title = Column(String, nullable=True)
-    content = Column(Text, nullable=False)
-    source_ref = Column(String, nullable=True)
-    version = Column(Integer, nullable=False)
-    status = Column(String, nullable=False)  # active/archived
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
-    updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    thread_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)  # instruction/note/progress
+    title: Mapped[str | None] = mapped_column(String, nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)  # active/archived
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
     # Relationship for ORM convenience (not used in search queries)
-    embeddings = relationship("MemoryEmbeddingRow", back_populates="document", cascade="all, delete-orphan")
+    embeddings: Mapped[list["MemoryEmbeddingRow"]] = relationship(
+        "MemoryEmbeddingRow",
+        back_populates="document",
+        cascade="all, delete-orphan"
+    )
 
 
 class MemoryEmbeddingRow(Base):
@@ -126,14 +133,17 @@ class MemoryEmbeddingRow(Base):
     """
     __tablename__ = "memory_embeddings"
 
-    document_id = Column(String, ForeignKey("memory_documents.id"), primary_key=True)
-    version = Column(Integer, primary_key=True)
-    embedding_model = Column(String, nullable=False, index=True)
-    embedding = Column(VectorType(1024), nullable=False)  # type: ignore[assignment]
-    content_hash = Column(String, nullable=False)
+    document_id: Mapped[str] = mapped_column(ForeignKey("memory_documents.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    embedding_model: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    embedding: Mapped[Union[Sequence[float], str]] = mapped_column(VectorType(1024), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String, nullable=False)
 
     # Relationship
-    document = relationship("MemoryDocumentRow", back_populates="embeddings")
+    document: Mapped["MemoryDocumentRow"] = relationship(
+        "MemoryDocumentRow",
+        back_populates="embeddings"
+    )
 
 
 class MemoryCurationRow(Base):
@@ -144,12 +154,12 @@ class MemoryCurationRow(Base):
     """
     __tablename__ = "memory_curations"
 
-    id = Column(String, primary_key=True)
-    user_id = Column(String, nullable=False, index=True)
-    model = Column(String, nullable=False)
-    input_refs = Column(JSONType, nullable=False)
-    output_refs = Column(JSONType, nullable=False)
-    status = Column(String, nullable=False)  # done/failed
-    started_at = Column(DateTime, nullable=False, server_default=func.now())
-    finished_at = Column(DateTime, nullable=False, server_default=func.now())
-    error_code = Column(String, nullable=True)  # MEMORY_MODEL_ERROR or None
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    model: Mapped[str] = mapped_column(String, nullable=False)
+    input_refs: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
+    output_refs: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)  # done/failed
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    finished_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    error_code: Mapped[str | None] = mapped_column(String, nullable=True)  # MEMORY_MODEL_ERROR or None

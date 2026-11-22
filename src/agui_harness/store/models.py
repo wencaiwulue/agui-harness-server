@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Any
+
 from sqlalchemy import (
-    Column,
     DateTime,
     Enum,
     Integer,
@@ -10,7 +12,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.sqlite import JSON as SQLiteJSON
-from sqlalchemy.orm import declarative_base
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import JSON, TypeDecorator
 
 from agui_harness.domain import (
@@ -33,88 +35,89 @@ class DialectAgnosticJSON(TypeDecorator):
             return dialect.type_descriptor(SQLiteJSON())
         return dialect.type_descriptor(JSON())
 
-Base = declarative_base()
+
+class Base(DeclarativeBase):
+    pass
 
 
 class ThreadRow(Base):
     __tablename__ = "threads"
 
-    id = Column(String, primary_key=True)
-    user_id = Column(String, nullable=False, index=True)
-    workspace_id = Column(String, nullable=False)
-    engine = Column(Enum(Engine), nullable=False)
-    model = Column(String, nullable=True)
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    workspace_id: Mapped[str] = mapped_column(String, nullable=False)
+    engine: Mapped[Engine] = mapped_column(Enum(Engine), nullable=False)
+    model: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
 class RunRow(Base):
     __tablename__ = "runs"
 
-    id = Column(String, primary_key=True)
-    thread_id = Column(String, nullable=False, index=True)
-    kind = Column(Enum(RunKind), nullable=False)
-    status = Column(Enum(RunStatus), nullable=False, default=RunStatus.QUEUED)
-    request_hash = Column(String, nullable=False)
-    error_code = Column(String, nullable=True)
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
-    started_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
-
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    kind: Mapped[RunKind] = mapped_column(Enum(RunKind), nullable=False)
+    status: Mapped[RunStatus] = mapped_column(Enum(RunStatus), nullable=False, default=RunStatus.QUEUED)
+    request_hash: Mapped[str] = mapped_column(String, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
 
 class EventRow(Base):
     __tablename__ = "events"
 
-    thread_id = Column(String, primary_key=True)
-    seq = Column(Integer, primary_key=True)
-    run_id = Column(String, nullable=False, index=True)
-    type = Column(String, nullable=False)
-    payload_json = Column(DialectAgnosticJSON, nullable=False)
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    thread_id: Mapped[str] = mapped_column(String, primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    type: Mapped[str] = mapped_column(String, nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(DialectAgnosticJSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
 class InterruptRow(Base):
     __tablename__ = "interrupts"
 
-    id = Column(String, primary_key=True)
-    thread_id = Column(String, nullable=False, index=True)
-    origin_run_id = Column(String, nullable=False)
-    tool_call_id = Column(String, nullable=False)
-    engine_ref = Column(String, nullable=False)
-    request_json = Column(DialectAgnosticJSON, nullable=False)
-    response_json = Column(DialectAgnosticJSON, nullable=True)
-    status = Column(Enum(InterruptStatus), nullable=False, default=InterruptStatus.OPEN)
-    resolution_run_id = Column(String, nullable=True)
-    expires_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    origin_run_id: Mapped[str] = mapped_column(String, nullable=False)
+    tool_call_id: Mapped[str] = mapped_column(String, nullable=False)
+    engine_ref: Mapped[str] = mapped_column(String, nullable=False)
+    request_json: Mapped[dict[str, Any]] = mapped_column(DialectAgnosticJSON, nullable=False)
+    response_json: Mapped[dict[str, Any] | None] = mapped_column(DialectAgnosticJSON, nullable=True)
+    status: Mapped[InterruptStatus] = mapped_column(Enum(InterruptStatus), nullable=False, default=InterruptStatus.OPEN)
+    resolution_run_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
 class ExecutionSessionRow(Base):
     __tablename__ = "execution_sessions"
 
-    id = Column(String, primary_key=True)
-    backend_ref = Column(String, nullable=False)
-    native_session_ref = Column(String, nullable=True)
-    runner_url = Column(String, nullable=False)
-    thread_id = Column(String, nullable=False)
-    user_id = Column(String, nullable=False, index=True)
-    engine = Column(Enum(Engine), nullable=False)
-    workspace_path = Column(String, nullable=False)
-    home_path = Column(String, nullable=False)
-    pvc_name = Column(String, nullable=False)
-    model = Column(String, nullable=True)
-    status = Column(Enum(ExecutionSessionStatus), nullable=False, default=ExecutionSessionStatus.ACTIVE)
-    cleaned_up = Column(Integer, nullable=False, default=0)
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    backend_ref: Mapped[str] = mapped_column(String, nullable=False)
+    native_session_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    runner_url: Mapped[str] = mapped_column(String, nullable=False)
+    thread_id: Mapped[str] = mapped_column(String, nullable=False)
+    user_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    engine: Mapped[Engine] = mapped_column(Enum(Engine), nullable=False)
+    workspace_path: Mapped[str] = mapped_column(String, nullable=False)
+    home_path: Mapped[str] = mapped_column(String, nullable=False)
+    pvc_name: Mapped[str] = mapped_column(String, nullable=False)
+    model: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[ExecutionSessionStatus] = mapped_column(Enum(ExecutionSessionStatus), nullable=False, default=ExecutionSessionStatus.ACTIVE)
+    cleaned_up: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
 class CredentialLeaseRow(Base):
     __tablename__ = "credential_leases"
 
-    id = Column(String, primary_key=True)
-    provider_ref = Column(String, nullable=False)
-    endpoint = Column(String, nullable=False)
-    expires_at = Column(DateTime, nullable=False)
-    revoked = Column(Integer, nullable=False, default=0)
-    thread_id = Column(String, nullable=False, index=True)
-    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    provider_ref: Mapped[str] = mapped_column(String, nullable=False)
+    endpoint: Mapped[str] = mapped_column(String, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    thread_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
