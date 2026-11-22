@@ -273,15 +273,15 @@ async def execute_turn(event: dict) -> str:
                             logger.info(f"Successfully marked inbox event {event_id} as cancelled")
                         except FencedExecutionError:
                             logger.warning(f"FencedExecutionError when marking inbox event {event_id} as cancelled - already claimed by another workflow")
-                        except Exception as e:
-                            logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled: {e}")
+                        except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
+                            logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled: {type(e).__name__}")
                             raise
                     # Cancel the run if possible
                     try:
                         await services.approvals.cancel(user_id, run.thread_id, run.id)
                         logger.info(f"Successfully called approvals.cancel for run {run.id}")
-                    except Exception as e:
-                        logger.warning(f"Error when calling approvals.cancel: {e}")
+                    except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
+                        logger.warning(f"Error when calling approvals.cancel: {type(e).__name__}")
                     raise
             finally:
                 stream_complete.set()
@@ -290,7 +290,7 @@ async def execute_turn(event: dict) -> str:
                     await heartbeat_task
                 except asyncio.CancelledError:
                     pass
-                except Exception:
+                except (OSError, ValueError, TypeError, AttributeError, LookupError):
                     pass
 
             # Reload the run for final status - always check DB first
@@ -402,7 +402,7 @@ async def execute_turn(event: dict) -> str:
                         final_run_for_inbox = await services.runs.store.get_run(target_run_id)
                         if final_run_for_inbox:
                             final_status_for_inbox = final_run_for_inbox.status.value
-                    except Exception:
+                    except (OSError, ValueError, TypeError, AttributeError, LookupError):
                         # If we can't get the run (e.g., DB is closed in test), just use what we have
                         pass
 
@@ -502,7 +502,7 @@ async def publish_cron_event(
             type=e.code,
             non_retryable=True
         )
-    except Exception as e:
+    except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
         # Unexpected error - retryable
         raise ApplicationError(
             f"Failed to create cron inbox event: {type(e).__name__}",
@@ -578,7 +578,7 @@ async def dispatch_cron_event(inbox_event: dict[str, Any]) -> None:
             type=e.code,
             non_retryable=True
         )
-    except Exception as e:
+    except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
         # Unexpected error - retryable
         raise ApplicationError(
             f"Failed to dispatch cron event: {type(e).__name__}",
