@@ -75,6 +75,10 @@ class ClaudeCodeDriver(BaseDriver):
     ) -> PermissionResultAllow | PermissionResultDeny:
         """Handle permission requests by pausing and waiting for approval."""
         tool_use_id = context.tool_use_id
+        if tool_use_id is None:
+            # Deny requests without valid tool_use_id
+            return PermissionResultDeny(message="No tool_use_id available for permission request")
+
         future = asyncio.get_running_loop().create_future()
         self.pending[tool_use_id] = future
         self.pending_tool_inputs[tool_use_id] = (tool_name, tool_input)

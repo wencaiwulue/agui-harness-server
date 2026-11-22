@@ -9,7 +9,7 @@ class AguiMapper:
         self.run_id = run_id
         self.message_id = f"{run_id}-assistant"
         self.text_open = False
-        self.tool_calls = set()
+        self.tool_calls: set[str] = set()
 
     def close_text(self):
         return [{"type": "TEXT_MESSAGE_END", "messageId": self.message_id}] if self.text_open else []

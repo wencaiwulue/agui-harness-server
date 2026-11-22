@@ -320,7 +320,7 @@ class RunService:
                     del self.execution_for[run.thread_id]
                     self.execution_origin.pop(run.thread_id, None)
 
-    async def handle_orphan_run(self, run_id: str, user_id: str) -> Run:
+    async def handle_orphan_run(self, run_id: str, user_id: str) -> Run | None:
         """Handle an orphan active run from a previous worker.
 
         If the run is already terminal, returns it without changes.
@@ -332,7 +332,7 @@ class RunService:
             user_id: The user ID (for cleanup)
 
         Returns:
-            The final state of the run
+            The final state of the run, or None if the run doesn't exist
         """
         existing_run = await self.store.get_run(run_id)
         if existing_run is None:

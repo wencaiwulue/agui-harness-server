@@ -5,8 +5,9 @@ existing tables and migrations.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Optional, Sequence, Type, Union
+from typing import Any
 
 from sqlalchemy import (
     DateTime,
@@ -26,7 +27,7 @@ from agui_harness.store.models import Base
 # Vector type is only available when pgvector is installed;
 # make it optional so SQLite can function without it.
 HAS_PGVECTOR = False
-_Vector: Optional[Type[Any]] = None
+_Vector: type[Any] | None = None
 try:
     from pgvector.sqlalchemy import Vector  # type: ignore[import]
     HAS_PGVECTOR = True
@@ -118,7 +119,7 @@ class MemoryDocumentRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
     # Relationship for ORM convenience (not used in search queries)
-    embeddings: Mapped[list["MemoryEmbeddingRow"]] = relationship(
+    embeddings: Mapped[list[MemoryEmbeddingRow]] = relationship(
         "MemoryEmbeddingRow",
         back_populates="document",
         cascade="all, delete-orphan"
@@ -136,11 +137,11 @@ class MemoryEmbeddingRow(Base):
     document_id: Mapped[str] = mapped_column(ForeignKey("memory_documents.id"), primary_key=True)
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
     embedding_model: Mapped[str] = mapped_column(String, nullable=False, index=True)
-    embedding: Mapped[Union[Sequence[float], str]] = mapped_column(VectorType(1024), nullable=False)
+    embedding: Mapped[Sequence[float] | str] = mapped_column(VectorType(1024), nullable=False)
     content_hash: Mapped[str] = mapped_column(String, nullable=False)
 
     # Relationship
-    document: Mapped["MemoryDocumentRow"] = relationship(
+    document: Mapped[MemoryDocumentRow] = relationship(
         "MemoryDocumentRow",
         back_populates="embeddings"
     )

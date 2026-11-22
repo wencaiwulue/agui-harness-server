@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from agui_harness.config import Settings
+from agui_harness.ports.store import StateStore
 
 
 def build_services(settings: Settings) -> tuple[Any, Any, Any]:
@@ -25,6 +26,7 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
     from agui_harness.workspace.pvc import PvcWorkspaceProvider
 
     # Create real store and credentials
+    store: StateStore
     if settings.database_url.startswith("postgresql"):
         from agui_harness.store.postgres import PostgresStore
         store = PostgresStore(settings.database_url)

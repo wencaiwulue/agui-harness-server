@@ -467,7 +467,9 @@ class MemoryService:
 
         async with self._session_factory() as session, session.begin():
             # Try to get PostgreSQL advisory lock if using PostgreSQL
-            is_postgresql = session.bind.dialect.name == "postgresql"
+            is_postgresql = False
+            if session.bind is not None and hasattr(session.bind, "dialect"):
+                is_postgresql = session.bind.dialect.name == "postgresql"
             if is_postgresql:
                 # Stable hash of user_id for advisory lock key using SHA-256
                 # Derive signed bigint from first 8 bytes of SHA-256(user_id)

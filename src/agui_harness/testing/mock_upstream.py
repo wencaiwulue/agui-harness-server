@@ -1,5 +1,6 @@
 import json
 import uuid
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
@@ -99,12 +100,14 @@ async def responses(request: Request):
     messages = [{"content": raw_input}] if isinstance(raw_input, str) else raw_input
     approval = requires_approval(messages)
     response_id = f"resp-{uuid.uuid4().hex}"
+    item: dict[str, Any]
     if approval:
         call_id = f"call-{uuid.uuid4().hex}"
         item = {"id": call_id, "type": "function_call", "call_id": call_id, "name": "exec_command", "arguments": ""}
         arguments = json.dumps({"cmd": "printf ok > LIVE_SMOKE.txt", "workdir": "/workspaces/default", "yield_time_ms": 1000, "sandbox_permissions": "require_escalated", "justification": "Allow writing the smoke-test file?"})
     else:
-        item = {"id": "msg-1", "type": "message", "status": "in_progress", "role": "assistant", "content": []}
+        content_list: list[dict[str, Any]] = []
+        item = {"id": "msg-1", "type": "message", "status": "in_progress", "role": "assistant", "content": content_list}
         arguments = None
 
     async def stream():

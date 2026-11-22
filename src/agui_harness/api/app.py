@@ -45,18 +45,20 @@ def create_app(
     webhook_sources=None,
     temporal_client: Any = None
 ) -> FastAPI:
+    from agui_harness.config import Settings
+    settings: Settings
     if runs is None:
         # Production mode - build services from settings
-        from agui_harness.config import Settings
         from agui_harness.core.bootstrap import build_services
         settings = Settings()
         runs, approvals, recovery = build_services(settings)
     else:
         # Get settings from the runs service if available
-        settings = getattr(runs, 'settings', None)
-        if settings is None:
-            from agui_harness.config import Settings
+        maybe_settings = getattr(runs, 'settings', None)
+        if maybe_settings is None:
             settings = Settings()
+        else:
+            settings = maybe_settings
 
     app = FastAPI(lifespan=lifespan)
     app.state.runs = runs

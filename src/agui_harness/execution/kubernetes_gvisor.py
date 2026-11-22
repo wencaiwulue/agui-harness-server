@@ -213,9 +213,13 @@ class KubernetesGVisorBackend:
         self,
         url: str,
         json_payload: Any,
-        runner_token: str
+        runner_token: str | None
     ) -> AsyncIterator[EngineEvent]:
         """Shared NDJSON streaming with proper error mapping."""
+        if runner_token is None:
+            yield EngineEvent("error", {"code": "EXECUTION_LOST", "message": "Missing runner token for authentication"})
+            return
+
         received_approval_request = False
 
         try:

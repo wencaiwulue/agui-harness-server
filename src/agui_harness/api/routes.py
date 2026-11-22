@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import json
+from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
@@ -26,7 +27,7 @@ def _heartbeat_interval(request: Request) -> float:
 async def start_run(body: RunAgentInput, request: Request):
     user_id = current_user(request)
     # Convert to raw dict compatible with existing services
-    raw = {
+    raw: dict[str, Any] = {
         "threadId": body.threadId,
         "runId": body.runId,
         "messages": body.messages,
