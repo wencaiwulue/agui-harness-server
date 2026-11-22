@@ -57,7 +57,7 @@ def postgres_container():
                 pass
             time.sleep(1)
         else:
-            raise Exception("PostgreSQL failed to start within 30 seconds")
+            raise RuntimeError("PostgreSQL failed to start within 30 seconds")
 
         # Give it a bit more time
         time.sleep(2)

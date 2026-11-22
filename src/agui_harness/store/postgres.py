@@ -1,7 +1,7 @@
 from sqlalchemy import text
 
 # Import memory models to register with Base.metadata
-from agui_harness.store import memory_models  # noqa: F401
+from agui_harness.store import memory_models
 from agui_harness.store.models import Base
 from agui_harness.store.sqlite import SQLiteStore
 

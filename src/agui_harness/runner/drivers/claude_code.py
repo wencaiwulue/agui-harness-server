@@ -24,6 +24,7 @@ from claude_agent_sdk.types import (
 
 from agui_harness.domain import ApprovalDecision, EngineEvent
 from agui_harness.runner.drivers.base import BaseDriver
+import contextlib
 
 
 class ClaudeCodeDriver(BaseDriver):
@@ -166,7 +167,7 @@ class ClaudeCodeDriver(BaseDriver):
                 elif isinstance(msg, ResultMessage):
                     await self._convert_result_message(msg)
 
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             await self.queue.put(EngineEvent("error", {
                 "code": "ENGINE_ERROR",
                 "message": f"Claude Code stream failed ({type(error).__name__})",
@@ -314,10 +315,8 @@ class ClaudeCodeDriver(BaseDriver):
         # Cancel the stream task if it's running
         if self._stream_task and not self._stream_task.done():
             self._stream_task.cancel()
-            try:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(self._stream_task, timeout=5.0)
-            except (TimeoutError, asyncio.CancelledError):
-                pass
 
         # Deny any pending permissions
         for tool_use_id, future in list(self.pending.items()):

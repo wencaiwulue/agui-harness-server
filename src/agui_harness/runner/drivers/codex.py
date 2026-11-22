@@ -15,6 +15,7 @@ from typing import Any
 from agui_harness.domain import EngineEvent
 from agui_harness.errors import HarnessError
 from agui_harness.runner.drivers.base import BaseDriver
+import contextlib
 
 
 class JsonRpcProcess:
@@ -87,7 +88,7 @@ class JsonRpcProcess:
                     continue
         except asyncio.CancelledError:
             pass
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             # Propagate errors as ENGINE_ERROR events
             await self._notification_queue.put({
                 "method": "_internal_error",
@@ -171,10 +172,8 @@ class JsonRpcProcess:
         """Cancel the process and clean up."""
         if self._reader_task and not self._reader_task.done():
             self._reader_task.cancel()
-            try:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(self._reader_task, timeout=5.0)
-            except (TimeoutError, asyncio.CancelledError):
-                pass
 
         if self._process:
             # Try to terminate the process group
@@ -323,7 +322,7 @@ class CodexDriver(BaseDriver):
             if self.rpc:
                 async for notification in self.rpc.read_notifications():
                     await self._convert_notification(notification)
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             await self.queue.put(EngineEvent("error", {
                 "code": "ENGINE_ERROR",
                 "message": f"Codex stream failed ({type(error).__name__})",
@@ -453,10 +452,8 @@ class CodexDriver(BaseDriver):
         # Cancel the reader task if it's running
         if self._reader_task and not self._reader_task.done():
             self._reader_task.cancel()
-            try:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(self._reader_task, timeout=5.0)
-            except (TimeoutError, asyncio.CancelledError):
-                pass
 
         # Clear pending approvals
         self.pending.clear()

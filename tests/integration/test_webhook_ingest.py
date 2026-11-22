@@ -632,7 +632,7 @@ async def test_webhook_signal_failure_returns_error(store):
 
     # Make start_or_signal fail
     async def mock_start_or_signal(*args, **kwargs):
-        raise Exception("Temporal down")
+        raise RuntimeError("Temporal down")
 
     with patch("agui_harness.api.webhooks.start_or_signal", side_effect=mock_start_or_signal):
         client = TestClient(app)

@@ -252,7 +252,7 @@ async def test_bootstrap_creates_real_services(settings):
     from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
 
     settings.litellm_master_key = "test-key"
-    runs, _approvals, recovery = build_services(settings)
+    runs, approvals, recovery = build_services(settings)
 
     assert recovery is not None
     assert isinstance(recovery, RecoveryService)

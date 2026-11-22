@@ -28,7 +28,7 @@ class FakeKubernetesClient:
 
     def create_namespaced_pod(self, namespace, body):
         if self.fail_pod_create:
-            raise Exception("InternalError: pod creation failed")
+            raise client.ApiException(status=500, reason="InternalError")
         self.created_pods.append(body)
         return body
 
@@ -40,7 +40,7 @@ class FakeKubernetesClient:
 
     def create_namespaced_secret(self, namespace, body):
         if self.fail_secret_create:
-            raise Exception("InternalError: secret creation failed")
+            raise client.ApiException(status=500, reason="InternalError")
         self.created_secrets.append(body)
         return body
 
@@ -48,15 +48,15 @@ class FakeKubernetesClient:
         self.deleted_pods.append((name, namespace))
         if self.fail_pod_delete:
             if self.fail_pod_delete_code == "404":
-                raise Exception("NotFound: pod not found")
-            raise Exception("InternalError: pod deletion failed")
+                raise client.ApiException(status=404, reason="NotFound")
+            raise client.ApiException(status=500, reason="InternalError")
 
     def delete_namespaced_secret(self, name, namespace):
         self.deleted_secrets.append((name, namespace))
         if self.fail_secret_delete:
             if self.fail_secret_delete_code == "404":
-                raise Exception("NotFound: secret not found")
-            raise Exception("InternalError: secret deletion failed")
+                raise client.ApiException(status=404, reason="NotFound")
+            raise client.ApiException(status=500, reason="InternalError")
 
 
 class FakeExecutionBackend:

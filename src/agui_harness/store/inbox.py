@@ -373,7 +373,7 @@ class InboxStore:
                         workspace=thread.workspace_id,
                         model=thread.model
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     # If normalization fails, use prompt directly
                     normalized_request = prompt
             else:
@@ -474,7 +474,7 @@ class InboxStore:
                         workspace=thread.workspace_id,
                         model=thread.model
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     # If normalization fails, use prompt directly
                     normalized_request = prompt
             else:
@@ -598,10 +598,7 @@ class InboxStore:
 
         # For cancel events, use deterministic source_event_id "cancel:{run_id}"
         # so repeated cancels are idempotent
-        if event_type == "cancel":
-            source_event_id = f"cancel:{run_id}"
-        else:
-            source_event_id = run_id
+        source_event_id = f"cancel:{run_id}" if event_type == "cancel" else run_id
 
         row = InboxEventRow(
             event_id=event_id,

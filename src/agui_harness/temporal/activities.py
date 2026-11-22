@@ -13,6 +13,7 @@ from agui_harness.store.fencing import (
     set_fencing_context,
 )
 from agui_harness.temporal.services import get_services
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -170,10 +171,8 @@ async def execute_turn(event: dict) -> str:
             if run_id is not None and hasattr(services.inbox, "get_active_for_run"):
                 original_event = await services.inbox.get_active_for_run(run_id)
                 if original_event is not None:
-                    try:
+                    with contextlib.suppress(FencedExecutionError):
                         await services.inbox.mark_cancelled(original_event["event_id"], workflow_run_id)
-                    except FencedExecutionError:
-                        pass
             if event_id is not None:
                 await services.inbox.mark_cancelled(event_id, workflow_run_id)
             return RunStatus.CANCELLED.value
@@ -214,10 +213,8 @@ async def execute_turn(event: dict) -> str:
         # If we just marked an orphan as EXECUTION_UNKNOWN, return that
         if orphan_marked:
             if event_id is not None:
-                try:
+                with contextlib.suppress(FencedExecutionError):
                     await services.inbox.mark_error(event_id, workflow_run_id, "EXECUTION_UNKNOWN")
-                except FencedExecutionError:
-                    pass
             return RunStatus.FAILED.value
 
         # Actually execute the turn
@@ -283,7 +280,7 @@ async def execute_turn(event: dict) -> str:
                     try:
                         await services.approvals.cancel(user_id, run.thread_id, run.id)
                         logger.info(f"Successfully called approvals.cancel for run {run.id}")
-                    except Exception as e:  # noqa: BLE001
+                    except Exception as e:
                         logger.warning(f"Error when calling approvals.cancel: {e}")
                     raise
             finally:
@@ -293,7 +290,7 @@ async def execute_turn(event: dict) -> str:
                     await heartbeat_task
                 except asyncio.CancelledError:
                     pass
-                except Exception:  # noqa: BLE001,S110
+                except Exception:
                     pass
 
             # Reload the run for final status - always check DB first
@@ -377,11 +374,11 @@ async def execute_turn(event: dict) -> str:
                 logger.info(f"Successfully marked inbox event {event_id} as cancelled at outer level")
             except FencedExecutionError:
                 logger.warning(f"FencedExecutionError when marking inbox event {event_id} as cancelled at outer level")
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled at outer level: {e}")
         raise
 
-    except Exception:  # noqa: BLE001
+    except Exception:
         # Unexpected infrastructure exceptions are retryable
         # Do NOT mark inbox terminal first - let the retry happen
         raise
@@ -405,7 +402,7 @@ async def execute_turn(event: dict) -> str:
                         final_run_for_inbox = await services.runs.store.get_run(target_run_id)
                         if final_run_for_inbox:
                             final_status_for_inbox = final_run_for_inbox.status.value
-                    except Exception:  # noqa: BLE001,S110
+                    except Exception:
                         # If we can't get the run (e.g., DB is closed in test), just use what we have
                         pass
 
@@ -417,10 +414,10 @@ async def execute_turn(event: dict) -> str:
                     logger.info(f"Finally calling mark_cancelled on event {event_id} in finally block")
                     try:
                         await services.inbox.mark_cancelled(event_id, workflow_run_id)
-                    except Exception:  # noqa: BLE001,S110
+                    except Exception:
                         # If we can't mark (e.g., DB is closed in test), just skip
                         pass
-            except Exception:  # noqa: BLE001,S110
+            except Exception:
                 # We tried our best - if something goes wrong in the finally block, just ignore it
                 pass
 
@@ -505,7 +502,7 @@ async def publish_cron_event(
             type=e.code,
             non_retryable=True
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         # Unexpected error - retryable
         raise ApplicationError(
             f"Failed to create cron inbox event: {type(e).__name__}",
@@ -581,7 +578,7 @@ async def dispatch_cron_event(inbox_event: dict[str, Any]) -> None:
             type=e.code,
             non_retryable=True
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         # Unexpected error - retryable
         raise ApplicationError(
             f"Failed to dispatch cron event: {type(e).__name__}",

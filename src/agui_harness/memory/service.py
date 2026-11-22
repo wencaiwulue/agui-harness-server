@@ -126,7 +126,7 @@ class MemoryService:
                 await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
 
             # Create tables (uses shared Base with memory models imported)
-            from agui_harness.store import memory_models  # noqa: F401
+            from agui_harness.store import memory_models
             await conn.run_sync(Base.metadata.create_all)
 
             # Create HNSW index for cosine distance if it doesn't exist (PostgreSQL only)
@@ -443,7 +443,7 @@ class MemoryService:
 
             # Validate embedding dimensions and finiteness
             self._validate_embedding(embedding)
-        except Exception:  # noqa: BLE001
+        except Exception:
             # Model failed - record failed curation if we can
             try:
                 async with self._session_factory() as session, session.begin():
@@ -458,7 +458,7 @@ class MemoryService:
                         finished_at=datetime.now(UTC),
                         error_code="MEMORY_MODEL_ERROR",
                     ))
-            except Exception:  # noqa: BLE001,S110
+            except Exception:
                 # Failed to even record the failure - just return the result
                 pass
             return CurationResult("failed", source_ids, 0)

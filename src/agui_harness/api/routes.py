@@ -10,6 +10,7 @@ from agui_harness.api.auth import current_user
 from agui_harness.api.schemas import RunAgentInput
 from agui_harness.domain import Engine, RunStatus
 from agui_harness.errors import HarnessError
+import contextlib
 
 router = APIRouter()
 
@@ -143,7 +144,7 @@ async def start_run(body: RunAgentInput, request: Request):
                             existing_event = row
                     if existing_event and existing_event.request_hash != request_hash:
                         raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists with different request", 409)
-                except Exception:  # noqa: BLE001,S110
+                except Exception:
                     pass
 
         # If already terminal, just replay without creating inbox
@@ -190,7 +191,7 @@ async def start_run(body: RunAgentInput, request: Request):
             )
         except HarnessError:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             raise HarnessError(
                 "TEMPORAL_UNAVAILABLE",
                 "Event accepted but processing temporarily unavailable",
@@ -273,10 +274,8 @@ async def get_events_stream(
     after_seq = after
     last_event_id_header = request.headers.get("Last-Event-ID")
     if last_event_id_header:
-        try:
+        with contextlib.suppress(ValueError):
             after_seq = int(last_event_id_header)
-        except ValueError:
-            pass
 
     streamer = EventStreamer(request.app.state.runs.store)
 

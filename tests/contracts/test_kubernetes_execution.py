@@ -310,7 +310,8 @@ async def test_secret_cleanup_on_pod_creation_failure(session_spec):
     backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
 
     # Patch _wait_for_readiness so it doesn't interfere
-    with patch.object(backend, '_wait_for_readiness'), pytest.raises(Exception, match="pod creation failed"):
+    from kubernetes import client
+    with patch.object(backend, '_wait_for_readiness'), pytest.raises(client.ApiException, match="InternalError"):
         await backend.ensure_session(session_spec)
 
     # Verify Secret was created then deleted (cleaned up)

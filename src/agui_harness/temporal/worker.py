@@ -113,7 +113,7 @@ async def ensure_daily_curation(
     except WorkflowAlreadyStartedError:
         # Already running - nothing to do
         logger.debug("Memory curation workflow already running for user")
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         # Log safely without exposing sensitive details
         logger.warning("Failed to start memory curation workflow: %s", type(e).__name__)
 
@@ -137,7 +137,7 @@ async def _discover_user_ids(session: AsyncSession) -> Sequence[str]:
         for user_id in thread_result.unique().all():
             if user_id:
                 user_ids.add(user_id)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.warning("Failed to query users from threads: %s", type(e).__name__)
 
     try:
@@ -148,7 +148,7 @@ async def _discover_user_ids(session: AsyncSession) -> Sequence[str]:
         for user_id in memory_result.unique().all():
             if user_id:
                 user_ids.add(user_id)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.warning("Failed to query users from memory_documents: %s", type(e).__name__)
 
     return list(user_ids)
@@ -189,7 +189,7 @@ async def _discovery_loop(
                     for user_id in user_ids:
                         try:
                             await ensure_daily_curation(client, user_id, task_queue)
-                        except Exception as e:  # noqa: BLE001
+                        except Exception as e:
                             # Log safely per user without exposing details
                             logger.debug(
                                 "Failed to ensure curation for user: %s",
@@ -198,7 +198,7 @@ async def _discovery_loop(
                 else:
                     logger.debug("No users discovered in this pass")
 
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             # Catch all to keep the loop running - log safely
             logger.warning("Discovery pass failed: %s", type(e).__name__)
 
@@ -312,7 +312,7 @@ async def main(
         # Stop recovery service
         try:
             await recovery_service.stop()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning("Failed to stop recovery service: %s", type(e).__name__)
 
         # Wait for discovery loop to finish
@@ -324,12 +324,12 @@ async def main(
         # Clean up resources
         try:
             await memory_service.close()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning("Failed to close memory service: %s", type(e).__name__)
 
         try:
             await runs.store.close()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning("Failed to close store: %s", type(e).__name__)
 
         logger.info("Worker stopped")
@@ -356,7 +356,7 @@ if __name__ == "__main__":
         import signal
         signal.signal(signal.SIGINT, lambda s, f: signal_handler())
         signal.signal(signal.SIGTERM, lambda s, f: signal_handler())
-    except Exception:  # noqa: BLE001,S110
+    except Exception:
         # Not available on all platforms - continue without
         pass
 

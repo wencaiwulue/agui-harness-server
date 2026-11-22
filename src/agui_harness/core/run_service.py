@@ -27,6 +27,7 @@ from agui_harness.ports.credentials import CredentialBroker
 from agui_harness.ports.execution import ExecutionBackend
 from agui_harness.ports.store import StateStore
 from agui_harness.ports.workspace import WorkspaceProvider
+import contextlib
 
 
 class RunService:
@@ -186,16 +187,14 @@ class RunService:
                 thread.model,
                 lease,
             )
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             if session is not None:
-                try:
+                with contextlib.suppress(Exception):
                     await self.execution.close(session)
-                except Exception:  # noqa: BLE001,S110
-                    pass
             if lease is not None:
                 try:
                     await self.credentials.revoke(lease)
-                except Exception:  # noqa: BLE001,S110
+                except Exception:
                     pass
                 else:
                     await self.store.revoke_lease(lease.provider_ref)
@@ -299,7 +298,7 @@ class RunService:
             if not current_run or current_run.status != RunStatus.CANCELLED:
                 await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
                 await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except Exception:  # noqa: BLE001
+        except Exception:
             # Check if already cancelled before setting FAILED
             current_run = await self.store.get_run(run.id)
             if not current_run or current_run.status != RunStatus.CANCELLED:
@@ -352,17 +351,13 @@ class RunService:
                 existing_run.thread_id
             )
             for session in active_sessions:
-                try:
+                with contextlib.suppress(Exception):
                     await self.execution.close(session)
-                except Exception:  # noqa: BLE001,S110
-                    pass
-                try:
+                with contextlib.suppress(Exception):
                     await self.store.complete_execution_session(
                         session.id, ExecutionSessionStatus.FAILED
                     )
-                except Exception:  # noqa: BLE001,S110
-                    pass
-        except Exception:  # noqa: BLE001,S110
+        except Exception:
             pass
 
         try:
@@ -370,15 +365,11 @@ class RunService:
                 existing_run.thread_id
             )
             for lease in active_leases:
-                try:
+                with contextlib.suppress(Exception):
                     await self.credentials.revoke(lease)
-                except Exception:  # noqa: BLE001,S110
-                    pass
-                try:
+                with contextlib.suppress(Exception):
                     await self.store.revoke_lease(lease.provider_ref)
-                except Exception:  # noqa: BLE001,S110
-                    pass
-        except Exception:  # noqa: BLE001,S110
+        except Exception:
             pass
 
         # Mark the run as failed with EXECUTION_UNKNOWN
@@ -448,7 +439,7 @@ class RunService:
         except HarnessError as error:
             await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except Exception:  # noqa: BLE001
+        except Exception:
             await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR", preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:

@@ -19,7 +19,7 @@ def current_user(request: Request) -> str:
                 # Make sure it's a string before using
                 if isinstance(candidate, str):
                     header_name = candidate
-            except Exception:  # noqa: BLE001,S110
+            except Exception:
                 # Fall back to default if anything goes wrong
                 pass
 

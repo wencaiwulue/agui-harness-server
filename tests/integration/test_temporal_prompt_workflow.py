@@ -558,11 +558,11 @@ async def test_task_12b2_dispatch_failure_leaves_event_pending():
     # Create a mock Temporal client that fails on dispatch
     class MockFailingTemporalClient:
         async def start_workflow(self, *args, **kwargs):
-            raise Exception("Temporal connection failed")
+            raise RuntimeError("Temporal connection failed")
 
         def get_workflow_handle(self, *args, **kwargs):
             # This will be called when streaming events
-            raise Exception("Workflow not found")
+            raise RuntimeError("Workflow not found")
 
     mock_client = MockFailingTemporalClient()
 
