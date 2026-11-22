@@ -1,11 +1,16 @@
 """Webhook ingestion endpoint with authentication and deduplication."""
 import uuid
+
 from fastapi import APIRouter, Request
+
 from agui_harness.errors import HarnessError
 from agui_harness.store.webhook_sources import token_matches
-from agui_harness.temporal.client import dispatch_inbox_event, start_or_signal
+from agui_harness.temporal.client import dispatch_inbox_event
+from agui_harness.temporal.requests import (
+    generate_server_request_hash,
+    normalize_to_run_agent_input,
+)
 from agui_harness.temporal.workflows import AgentThreadWorkflow
-from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
 
 router = APIRouter()
 

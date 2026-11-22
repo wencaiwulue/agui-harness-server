@@ -9,14 +9,14 @@ Covers:
 - Failed history recorded
 - Concurrent curate race with actual advisory lock
 """
-import os
-import pytest
 import asyncio
-from sqlalchemy import text, select
+import os
+
+import pytest
+from sqlalchemy import select, text
 
 from agui_harness.memory.service import MemoryService
-from agui_harness.store.memory_models import MemoryDocumentRow, MemoryCurationRow
-
+from agui_harness.store.memory_models import MemoryCurationRow, MemoryDocumentRow
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("AH_TEST_POSTGRES_URL"),

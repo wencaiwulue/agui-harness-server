@@ -4,12 +4,11 @@ Set AH_RUN_POSTGRES_TESTS=1 to run these tests. Requires Docker to be available.
 """
 import asyncio
 import os
-import pytest
 import uuid
-from datetime import datetime, timedelta, timezone
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Skip all tests unless AH_RUN_POSTGRES_TESTS=1
 pytestmark = pytest.mark.skipif(
@@ -50,7 +49,7 @@ def postgres_container():
                     "docker", "exec", container_name,
                     "pg_isready", "-U", "test"
                 ]
-                result = subprocess.run(check_cmd, capture_output=True, text=True)
+                result = subprocess.run(check_cmd, capture_output=True, text=True, check=False)
                 if result.returncode == 0 and "accepting connections" in result.stdout:
                     print("PostgreSQL is ready!")
                     break
@@ -69,8 +68,8 @@ def postgres_container():
         # Cleanup
         print(f"\nCleaning up container: {container_name}")
         try:
-            subprocess.run(["docker", "stop", container_name], capture_output=True)
-            subprocess.run(["docker", "rm", container_name], capture_output=True)
+            subprocess.run(["docker", "stop", container_name], capture_output=True, check=False)
+            subprocess.run(["docker", "rm", container_name], capture_output=True, check=False)
             print("Container cleaned up successfully")
         except Exception as e:
             print(f"Warning: cleanup failed: {e}")
@@ -100,8 +99,8 @@ async def test_postgres_concurrent_webhook_inserts(postgres_store):
     - All duplicate responses return the same event_id
     - Event dictionaries have consistent shapes
     """
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
 
     # Run migrations first
     await postgres_store.migrate()
@@ -212,8 +211,8 @@ async def test_postgres_concurrent_webhook_inserts(postgres_store):
 @pytest.mark.asyncio
 async def test_postgres_webhook_vs_duplicate_shape_consistency(postgres_store):
     """Test that new insert and duplicate return identical shapes with real timestamps from PostgreSQL."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
 
     await postgres_store.migrate()
     await postgres_store.create_thread("t2", "alice", "ws2", Engine.CLAUDE_CODE, None)

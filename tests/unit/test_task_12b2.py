@@ -9,20 +9,18 @@
 7. (Integration test added separately)
 8. Legacy behavior preserved
 """
-import pytest
-from unittest.mock import MagicMock, patch, AsyncMock, call
-from datetime import datetime, timezone
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Requirement 1: Payload envelope contract tests
 
 @pytest.mark.asyncio
 async def test_inbox_stores_normalized_payload_envelope(store):
     """Inbox stores payload as envelope {request, request_hash, run_at?}."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
     inbox = InboxStore(store)
@@ -42,8 +40,8 @@ def test_payload_envelope_helper():
     """Test payload envelope helper creates consistent shape."""
     from agui_harness.temporal.requests import (
         build_payload_envelope,
-        normalize_to_run_agent_input,
         generate_server_request_hash,
+        normalize_to_run_agent_input,
     )
 
     req = normalize_to_run_agent_input("hi", "t1", "r1", "e", "w", None)
@@ -103,8 +101,8 @@ async def test_dispatch_inbox_event_sends_correct_shape():
 @pytest.mark.asyncio
 async def test_mark_dispatched_without_workflow_run_id(store):
     """mark_dispatched accepts None and doesn't set workflow_run_id."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
     from agui_harness.store.inbox_models import InboxEventRow
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
@@ -158,12 +156,10 @@ async def test_dispatch_inbox_event_calls_mark_dispatched_none():
 @pytest.mark.asyncio
 async def test_followup_raises_temporal_unavailable():
     """Followup API raises TEMPORAL_UNAVAILABLE when Temporal down after persistence."""
-    from agui_harness.api.followups import create_followup
     from agui_harness.errors import HarnessError
 
     # This test verifies the code path, not the full FastAPI request handling
     # The key is that the error is re-raised, not swallowed
-    from agui_harness.temporal.client import dispatch_inbox_event
 
     with patch('agui_harness.api.followups.dispatch_inbox_event', side_effect=HarnessError("TEMPORAL_UNAVAILABLE", "msg", 503)):
         # Verify the import path would propagate the error
@@ -175,9 +171,9 @@ async def test_followup_raises_temporal_unavailable():
 @pytest.mark.asyncio
 async def test_replay_validation_conflict_different_hash(store):
     """Replay requires same request_hash, raises 409 on mismatch."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
     from agui_harness.errors import HarnessError
+    from agui_harness.store.inbox import InboxStore
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
     inbox = InboxStore(store)
@@ -197,8 +193,10 @@ async def test_replay_validation_conflict_different_hash(store):
 
 def test_schedules_use_normalized_requests():
     """Cron workflow uses normalize_to_run_agent_input and build_payload_envelope."""
-    from agui_harness.temporal.cron import CronWorkflow
-    from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
+    from agui_harness.temporal.requests import (
+        generate_server_request_hash,
+        normalize_to_run_agent_input,
+    )
 
     # Verify functions exist and can be imported from both modules
     assert normalize_to_run_agent_input is not None
@@ -238,9 +236,10 @@ def test_create_app_without_temporal_client():
 @pytest.mark.asyncio
 async def test_lifespan_connects_temporal_only_when_always_on_enabled():
     """Test that lifespan connects Temporal client only when always_on_enabled=True and not injected."""
+    from fastapi import FastAPI
+
     from agui_harness.api.app import lifespan
     from agui_harness.config import Settings
-    from fastapi import FastAPI
 
     mock_runs = MagicMock()
     mock_runs.settings = Settings(always_on_enabled=True, temporal_host="localhost:7233", temporal_namespace="test")
@@ -280,9 +279,10 @@ async def test_lifespan_connects_temporal_only_when_always_on_enabled():
 @pytest.mark.asyncio
 async def test_lifespan_skips_temporal_connect_when_injected():
     """Test that lifespan doesn't overwrite an injected Temporal client and doesn't close it."""
+    from fastapi import FastAPI
+
     from agui_harness.api.app import lifespan
     from agui_harness.config import Settings
-    from fastapi import FastAPI
 
     mock_runs = MagicMock()
     mock_runs.settings = Settings(always_on_enabled=True)
@@ -353,8 +353,8 @@ def test_create_app_accepts_webhook_sources():
 @pytest.mark.asyncio
 async def test_start_or_signal_dispatch_helper(store):
     """Test the reusable dispatch helper for already-committed events."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
     from agui_harness.temporal.client import dispatch_inbox_event
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
@@ -387,8 +387,8 @@ async def test_start_or_signal_dispatch_helper(store):
 @pytest.mark.asyncio
 async def test_dispatch_failure_leaves_pending():
     """Test that dispatch failure leaves inbox event as pending and raises TEMPORAL_UNAVAILABLE."""
-    from agui_harness.temporal.client import dispatch_inbox_event
     from agui_harness.errors import HarnessError
+    from agui_harness.temporal.client import dispatch_inbox_event
 
     event_dict = {
         "event_id": "e1",
@@ -419,9 +419,8 @@ async def test_dispatch_failure_leaves_pending():
 @pytest.mark.asyncio
 async def test_inbox_store_ag_ui_prompt_creation(store):
     """Test InboxStore.create_ag_ui_event for prompt/resume with idempotency."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
-    from agui_harness.errors import HarnessError
+    from agui_harness.store.inbox import InboxStore
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
 
@@ -457,8 +456,8 @@ async def test_inbox_store_ag_ui_prompt_creation(store):
 @pytest.mark.asyncio
 async def test_inbox_store_ag_ui_idempotent_same_hash(store):
     """Test AG-UI event idempotency: same run_id + same hash returns duplicate=True."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
 
@@ -479,9 +478,9 @@ async def test_inbox_store_ag_ui_idempotent_same_hash(store):
 @pytest.mark.asyncio
 async def test_inbox_store_ag_ui_validates_ownership(store):
     """Test AG-UI event validates that thread belongs to user."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
     from agui_harness.errors import HarnessError
+    from agui_harness.store.inbox import InboxStore
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
 
@@ -500,8 +499,8 @@ async def test_inbox_store_ag_ui_validates_ownership(store):
 @pytest.mark.asyncio
 async def test_inbox_store_ag_ui_validates_thread_exists(store):
     """Test AG-UI event validates that thread exists."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.errors import HarnessError
+    from agui_harness.store.inbox import InboxStore
 
     inbox = InboxStore(store)
 
@@ -565,7 +564,10 @@ def test_normalize_to_run_agent_input_no_overrides():
 
 def test_generate_server_request_hash():
     """Test generate_server_request_hash creates deterministic hash."""
-    from agui_harness.temporal.requests import generate_server_request_hash, normalize_to_run_agent_input
+    from agui_harness.temporal.requests import (
+        generate_server_request_hash,
+        normalize_to_run_agent_input,
+    )
 
     request1 = normalize_to_run_agent_input("prompt", "t1", "r1", "e", "w", None)
     hash1 = generate_server_request_hash(request1)
@@ -583,8 +585,8 @@ def test_generate_server_request_hash():
 @pytest.mark.asyncio
 async def test_inbox_store_ag_ui_resume_creation(store):
     """Test InboxStore.create_ag_ui_event for resume payload with execution_origin."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
 
@@ -631,9 +633,8 @@ async def test_inbox_store_ag_ui_resume_creation(store):
 @pytest.mark.asyncio
 async def test_resume_payload_dispatch_shape(store):
     """Test dispatch_inbox_event correctly handles resume payload shape."""
-    from agui_harness.temporal.client import dispatch_inbox_event
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
     inbox = InboxStore(store)

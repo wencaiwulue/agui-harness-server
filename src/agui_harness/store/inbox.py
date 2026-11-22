@@ -1,15 +1,17 @@
 """Inbox store for durable event ingestion."""
-import uuid
 import hashlib
 import json
-from datetime import datetime, timezone
-from typing import Any, Tuple
-from sqlalchemy import select, update, and_, func
-from sqlalchemy.ext.asyncio import AsyncSession
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from agui_harness.store.inbox_models import InboxEventRow
-from agui_harness.store.fencing import get_fencing_context, FencedExecutionError
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from agui_harness.errors import HarnessError
+from agui_harness.store.fencing import FencedExecutionError, get_fencing_context
+from agui_harness.store.inbox_models import InboxEventRow
 
 
 def _extract_row_values(row: InboxEventRow) -> dict[str, Any]:
@@ -344,7 +346,7 @@ class InboxStore:
         request_hash: str,
         prompt: str,
         normalized_request: dict[str, Any] | None = None
-    ) -> Tuple[dict[str, Any], bool]:
+    ) -> tuple[dict[str, Any], bool]:
         """
         Create a webhook event in the inbox.
 
@@ -365,7 +367,9 @@ class InboxStore:
             thread = await self.store.get_thread(thread_id)
             if thread:
                 try:
-                    from agui_harness.temporal.requests import normalize_to_run_agent_input
+                    from agui_harness.temporal.requests import (
+                        normalize_to_run_agent_input,
+                    )
                     normalized_request = normalize_to_run_agent_input(
                         prompt=prompt,
                         thread_id=thread_id,
@@ -434,7 +438,7 @@ class InboxStore:
         source_event_id: str | None = None,
         normalized_request: dict[str, Any] | None = None,
         run_id: str | None = None
-    ) -> Tuple[dict[str, Any], bool]:
+    ) -> tuple[dict[str, Any], bool]:
         """
         Create a followup event in the inbox.
 
@@ -454,7 +458,7 @@ class InboxStore:
         try:
             dt = datetime.fromisoformat(run_at.replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=UTC)
             available_at = dt
         except (ValueError, AttributeError):
             pass
@@ -464,7 +468,9 @@ class InboxStore:
             thread = await self.store.get_thread(thread_id)
             if thread:
                 try:
-                    from agui_harness.temporal.requests import normalize_to_run_agent_input
+                    from agui_harness.temporal.requests import (
+                        normalize_to_run_agent_input,
+                    )
                     normalized_request = normalize_to_run_agent_input(
                         prompt=prompt,
                         thread_id=thread_id,
@@ -555,7 +561,7 @@ class InboxStore:
         run_id: str,
         event_type: str,
         raw_request: dict[str, Any]
-    ) -> Tuple[dict[str, Any], bool]:
+    ) -> tuple[dict[str, Any], bool]:
         """
         Create an AG-UI prompt, resume, or cancel event in the inbox.
 
@@ -652,7 +658,7 @@ class InboxStore:
         run_id: str,
         request_hash: str,
         raw_request: dict[str, Any]
-    ) -> Tuple[dict[str, Any], bool]:
+    ) -> tuple[dict[str, Any], bool]:
         """
         Create a cron event in the inbox.
 

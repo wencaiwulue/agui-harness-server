@@ -1,7 +1,6 @@
-import pytest
 from agui_harness.temporal.requests import (
+    normalize_to_run_agent_input,
     normalize_workspace_id,
-    normalize_to_run_agent_input
 )
 
 

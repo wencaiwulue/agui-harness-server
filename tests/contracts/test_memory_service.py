@@ -4,9 +4,9 @@ Covers tenant isolation, vector dimension validation, atomic writes,
 and the full PostgreSQL+pgvector contract.
 """
 import os
+
 import pytest
 from sqlalchemy import text
-
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("AH_TEST_POSTGRES_URL"),
@@ -105,9 +105,10 @@ async def test_search_scoped_by_thread():
 @pytest.mark.asyncio
 async def test_search_filters_out_inactive_and_old_versions():
     """Inactive status and mismatched document/embedding versions excluded."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from agui_harness.memory.service import MemoryService
     from agui_harness.store.memory_models import MemoryDocumentRow, MemoryEmbeddingRow
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     service = MemoryService(
         os.environ["AH_TEST_POSTGRES_URL"],
@@ -126,43 +127,42 @@ async def test_search_filters_out_inactive_and_old_versions():
         assert active_doc.version == 1
 
         # Manually create an archived document with embedding (simulate old version)
-        async with AsyncSession(service.engine) as session:
-            async with session.begin():
-                archived_doc = MemoryDocumentRow(
-                    id="archived-1",
-                    user_id="alice",
-                    thread_id="t1",
-                    kind="instruction",
-                    content="archived content",
-                    version=1,
-                    status="archived",
-                )
-                session.add(archived_doc)
-                session.add(MemoryEmbeddingRow(
-                    document_id="archived-1",
-                    version=1,
-                    embedding_model="text-embedding-v4",
-                    embedding=[0.2] * 1024,
-                    content_hash="dummy",
-                ))
-                # Create a document with mismatched version
-                mismatch_doc = MemoryDocumentRow(
-                    id="mismatch-1",
-                    user_id="alice",
-                    thread_id="t1",
-                    kind="instruction",
-                    content="mismatched version",
-                    version=2,
-                    status="active",
-                )
-                session.add(mismatch_doc)
-                session.add(MemoryEmbeddingRow(
-                    document_id="mismatch-1",
-                    version=1,
-                    embedding_model="text-embedding-v4",
-                    embedding=[0.3] * 1024,
-                    content_hash="dummy",
-                ))
+        async with AsyncSession(service.engine) as session, session.begin():
+            archived_doc = MemoryDocumentRow(
+                id="archived-1",
+                user_id="alice",
+                thread_id="t1",
+                kind="instruction",
+                content="archived content",
+                version=1,
+                status="archived",
+            )
+            session.add(archived_doc)
+            session.add(MemoryEmbeddingRow(
+                document_id="archived-1",
+                version=1,
+                embedding_model="text-embedding-v4",
+                embedding=[0.2] * 1024,
+                content_hash="dummy",
+            ))
+            # Create a document with mismatched version
+            mismatch_doc = MemoryDocumentRow(
+                id="mismatch-1",
+                user_id="alice",
+                thread_id="t1",
+                kind="instruction",
+                content="mismatched version",
+                version=2,
+                status="active",
+            )
+            session.add(mismatch_doc)
+            session.add(MemoryEmbeddingRow(
+                document_id="mismatch-1",
+                version=1,
+                embedding_model="text-embedding-v4",
+                embedding=[0.3] * 1024,
+                content_hash="dummy",
+            ))
 
         results = await service.search_memories("alice", "t1", [0.0] * 1024)
         assert len(results) == 1
@@ -175,9 +175,10 @@ async def test_search_filters_out_inactive_and_old_versions():
 @pytest.mark.asyncio
 async def test_search_filters_by_embedding_model():
     """Only configured model's embeddings are searched."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from agui_harness.memory.service import MemoryService
     from agui_harness.store.memory_models import MemoryDocumentRow, MemoryEmbeddingRow
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     service = MemoryService(
         os.environ["AH_TEST_POSTGRES_URL"],
@@ -194,25 +195,24 @@ async def test_search_filters_by_embedding_model():
         )
 
         # Manually write a different model
-        async with AsyncSession(service.engine) as session:
-            async with session.begin():
-                other_doc = MemoryDocumentRow(
-                    id="other-model-1",
-                    user_id="alice",
-                    thread_id="t1",
-                    kind="instruction",
-                    content="other model content",
-                    version=1,
-                    status="active",
-                )
-                session.add(other_doc)
-                session.add(MemoryEmbeddingRow(
-                    document_id="other-model-1",
-                    version=1,
-                    embedding_model="text-embedding-3-small",
-                    embedding=[0.2] * 1024,
-                    content_hash="dummy",
-                ))
+        async with AsyncSession(service.engine) as session, session.begin():
+            other_doc = MemoryDocumentRow(
+                id="other-model-1",
+                user_id="alice",
+                thread_id="t1",
+                kind="instruction",
+                content="other model content",
+                version=1,
+                status="active",
+            )
+            session.add(other_doc)
+            session.add(MemoryEmbeddingRow(
+                document_id="other-model-1",
+                version=1,
+                embedding_model="text-embedding-3-small",
+                embedding=[0.2] * 1024,
+                content_hash="dummy",
+            ))
 
         results = await service.search_memories("alice", "t1", [0.0] * 1024)
         assert len(results) == 1
@@ -262,10 +262,12 @@ async def test_dimension_validation_enforced():
 @pytest.mark.asyncio
 async def test_write_memory_atomic():
     """Document and embedding written atomically; content_hash computed correctly."""
-    from agui_harness.memory.service import MemoryService
+    import hashlib
+
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import AsyncSession
-    import hashlib
+
+    from agui_harness.memory.service import MemoryService
 
     service = MemoryService(
         os.environ["AH_TEST_POSTGRES_URL"],

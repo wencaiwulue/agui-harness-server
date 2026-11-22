@@ -1,7 +1,9 @@
-import pytest
 import asyncio
-from datetime import datetime, timedelta, timezone
-from agui_harness.domain import EngineEvent, Engine, RunKind, InterruptStatus, RunStatus
+from datetime import UTC, datetime
+
+import pytest
+
+from agui_harness.domain import Engine, EngineEvent, RunKind, RunStatus
 from agui_harness.errors import HarnessError
 
 
@@ -135,14 +137,13 @@ async def test_cancel_cancels_run_and_interrupts(approval_service, run_service, 
 
 @pytest.mark.asyncio
 async def test_expire_due_expires_interrupts(approval_service, store):
-    from agui_harness.domain import Engine, RunKind
 
     await store.create_thread("approval-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
     await store.create_run("approval-run", "approval-thread", RunKind.PROMPT, "hash")
     await store.create_interrupt("i1", "approval-thread", "approval-run", "tc1", "engine-1", {}, 0)  # Already expired
     await store.create_interrupt("i2", "approval-thread", "approval-run", "tc2", "engine-2", {}, 3600)  # Not expired
 
-    expired = await approval_service.expire_due(datetime.now(timezone.utc))
+    expired = await approval_service.expire_due(datetime.now(UTC))
     assert len(expired) == 1
     assert expired[0].id == "i1"
 
@@ -183,7 +184,6 @@ async def test_approval_after_crash_returns_execution_unknown(approval_service, 
 
 @pytest.mark.asyncio
 async def test_approval_without_session_returns_execution_unknown(approval_service, store):
-    from agui_harness.domain import Engine, RunKind
 
     # Create a thread, run, and interrupt (simulating a crash where the session was lost)
     thread = await store.create_thread("approval-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
@@ -464,7 +464,7 @@ async def test_expire_due_preserves_interrupted_run_status(approval_service, run
     assert run.status == RunStatus.INTERRUPTED
 
     # Expire the interrupt
-    expired = await approval_service.expire_due(datetime.now(timezone.utc))
+    expired = await approval_service.expire_due(datetime.now(UTC))
     assert len(expired) == 1
 
     # Verify run is still INTERRUPTED

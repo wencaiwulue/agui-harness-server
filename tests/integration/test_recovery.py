@@ -1,22 +1,23 @@
-import pytest
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
+import pytest
 
 
 @pytest.mark.asyncio
 async def test_restart_invalidates_active_work_without_replaying(recovery, store, fake_execution, fake_credentials):
-    from agui_harness.domain import Engine, RunKind, RunStatus, CredentialLease
+    from agui_harness.domain import CredentialLease, Engine, RunKind, RunStatus
 
     await store.create_thread("active-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
     await store.create_run("active-run", "active-thread", RunKind.PROMPT, "active-hash")
     await store.set_run_status("active-run", RunStatus.RUNNING)
 
-    lease = CredentialLease("lease-1", "http://endpoint", "token", datetime.now(timezone.utc) + timedelta(minutes=15))
+    lease = CredentialLease("lease-1", "http://endpoint", "token", datetime.now(UTC) + timedelta(minutes=15))
     await store.create_execution_session(
         "exec-active", "kubernetes_gvisor", "pod-active", "http://runner", "runner-token",
         "active-thread", "alice", Engine.CLAUDE_CODE, "/workspace", "/home", "pvc-1", None, lease
     )
-    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(timezone.utc) + timedelta(minutes=15), "active-thread")
+    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(UTC) + timedelta(minutes=15), "active-thread")
 
     await recovery.reconcile()
 
@@ -46,7 +47,7 @@ async def test_restart_handles_queued_runs(recovery, store):
 
 @pytest.mark.asyncio
 async def test_restart_invalidates_open_interrupts(recovery, store):
-    from agui_harness.domain import Engine, RunKind, RunStatus
+    from agui_harness.domain import Engine, RunKind
 
     await store.create_thread("interrupt-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
     await store.create_run("interrupt-run", "interrupt-thread", RunKind.PROMPT, "interrupt-hash")
@@ -65,7 +66,7 @@ async def test_restart_invalidates_open_interrupts(recovery, store):
 async def test_restart_revokes_active_leases(recovery, store, fake_credentials):
     from agui_harness.domain import Engine
     await store.create_thread("test-thread", "alice", "w1", Engine.CLAUDE_CODE, None)
-    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(timezone.utc) + timedelta(minutes=15), "test-thread")
+    await store.create_lease("lease-1", "provider-ref", "http://endpoint", datetime.now(UTC) + timedelta(minutes=15), "test-thread")
 
     # Verify lease is active before recovery
     active_leases_before = await store.active_leases()
@@ -135,7 +136,7 @@ async def test_runs_in_status_constructs_complete_runs_with_started_at(store):
 
 @pytest.mark.asyncio
 async def test_timeout_only_affects_specified_thread_not_others(recovery, store, fake_execution, fake_credentials, settings):
-    from agui_harness.domain import Engine, RunKind, RunStatus, CredentialLease
+    from agui_harness.domain import CredentialLease, Engine, RunKind, RunStatus
 
     settings.run_timeout_seconds = 1
     settings.execution_deadline_check_interval_seconds = 0.1
@@ -143,22 +144,22 @@ async def test_timeout_only_affects_specified_thread_not_others(recovery, store,
     # Create thread 1 - the one that will timeout
     await store.create_thread("thread-1", "alice", "w1", Engine.CLAUDE_CODE, None)
     await store.create_run("run-1", "thread-1", RunKind.PROMPT, "hash-1")
-    lease1 = CredentialLease("lease-1", "http://endpoint1", "token1", datetime.now(timezone.utc) + timedelta(minutes=15))
+    lease1 = CredentialLease("lease-1", "http://endpoint1", "token1", datetime.now(UTC) + timedelta(minutes=15))
     await store.create_execution_session(
         "exec-1", "kubernetes_gvisor", "pod-1", "http://runner1", "runner-token1",
         "thread-1", "alice", Engine.CLAUDE_CODE, "/workspace1", "/home1", "pvc-1", None, lease1
     )
-    await store.create_lease("lease-1", "provider-ref1", "http://endpoint1", datetime.now(timezone.utc) + timedelta(minutes=15), "thread-1")
+    await store.create_lease("lease-1", "provider-ref1", "http://endpoint1", datetime.now(UTC) + timedelta(minutes=15), "thread-1")
 
     # Create thread 2 - this should remain untouched
     await store.create_thread("thread-2", "bob", "w2", Engine.CLAUDE_CODE, None)
     await store.create_run("run-2", "thread-2", RunKind.PROMPT, "hash-2")
-    lease2 = CredentialLease("lease-2", "http://endpoint2", "token2", datetime.now(timezone.utc) + timedelta(minutes=15))
+    lease2 = CredentialLease("lease-2", "http://endpoint2", "token2", datetime.now(UTC) + timedelta(minutes=15))
     await store.create_execution_session(
         "exec-2", "kubernetes_gvisor", "pod-2", "http://runner2", "runner-token2",
         "thread-2", "bob", Engine.CLAUDE_CODE, "/workspace2", "/home2", "pvc-2", None, lease2
     )
-    await store.create_lease("lease-2", "provider-ref2", "http://endpoint2", datetime.now(timezone.utc) + timedelta(minutes=15), "thread-2")
+    await store.create_lease("lease-2", "provider-ref2", "http://endpoint2", datetime.now(UTC) + timedelta(minutes=15), "thread-2")
 
     # Mark both as running
     await store.set_run_status("run-1", RunStatus.RUNNING)
@@ -167,7 +168,7 @@ async def test_timeout_only_affects_specified_thread_not_others(recovery, store,
     # Hack the started_at time for run-1 only
     from sqlalchemy import text
     async with store.engine.begin() as conn:
-        past_time = datetime.now(timezone.utc) - timedelta(seconds=2)
+        past_time = datetime.now(UTC) - timedelta(seconds=2)
         await conn.execute(
             text("UPDATE runs SET started_at = :started_at WHERE id = 'run-1'"),
             {"started_at": past_time.replace(tzinfo=None)}
@@ -264,6 +265,7 @@ async def test_bootstrap_creates_real_services(settings):
 def test_fresh_database_migration_before_reconciliation():
     """Regression test: Verify that migration runs BEFORE reconciliation when building services."""
     import asyncio
+
     from agui_harness.config import Settings
     from agui_harness.core.bootstrap import build_services
 

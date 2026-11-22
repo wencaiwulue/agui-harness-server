@@ -9,15 +9,15 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
-    Index,
     Integer,
     String,
     Text,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.types import TypeDecorator, Text as SA_Text
 from sqlalchemy.orm import relationship
+from sqlalchemy.types import Text as SA_Text
+from sqlalchemy.types import TypeDecorator
 
 from agui_harness.store.models import Base
 

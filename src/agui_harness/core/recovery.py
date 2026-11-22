@@ -1,10 +1,10 @@
 from __future__ import annotations
+
 import asyncio
 import logging
-from datetime import datetime, timezone, timedelta
-from typing import Any
-from agui_harness.domain import RunStatus, ExecutionSessionStatus, CredentialLease, Run
+from datetime import UTC, datetime, timedelta
 
+from agui_harness.domain import ExecutionSessionStatus, Run, RunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,7 @@ class RecoveryService:
         """Background loop that expires approvals periodically."""
         while self._running:
             try:
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 await self.store.expire_open_interrupts(now)
             except Exception as e:
                 logger.warning(f"Error in approval expiry loop: {type(e).__name__}")
@@ -115,7 +115,7 @@ class RecoveryService:
 
     async def _enforce_execution_deadlines(self):
         """Check active runs and enforce execution deadlines."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         timeout = timedelta(seconds=self.settings.run_timeout_seconds)
 
         for run in await self.store.runs_in_status([RunStatus.RUNNING]):
@@ -125,7 +125,7 @@ class RecoveryService:
             # Make sure started_at is timezone-aware
             started_at = run.started_at
             if started_at.tzinfo is None:
-                started_at = started_at.replace(tzinfo=timezone.utc)
+                started_at = started_at.replace(tzinfo=UTC)
 
             if now - started_at > timeout:
                 await self._handle_run_timeout(run)

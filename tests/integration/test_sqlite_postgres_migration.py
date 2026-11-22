@@ -1,10 +1,12 @@
+import json
 import os
 import sqlite3
-import json
+
 import pytest
-from scripts.migrate_sqlite_to_postgres import migrate
 from sqlalchemy import create_engine, text
+
 from agui_harness.store.models import Base
+from scripts.migrate_sqlite_to_postgres import migrate
 
 
 @pytest.fixture

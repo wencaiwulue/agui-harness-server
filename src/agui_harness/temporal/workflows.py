@@ -1,13 +1,14 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, CancelledError
 from temporalio.workflow import ActivityHandle
-from agui_harness.temporal.activities import execute_turn
+
 from agui_harness.domain import RunStatus
+from agui_harness.temporal.activities import execute_turn
 
 # Temporal raises asyncio.TimeoutError on wait_condition timeout
-import asyncio
 
 
 def next_followup_time(run_at: str, now: datetime) -> datetime:
@@ -41,7 +42,7 @@ def next_followup_time(run_at: str, now: datetime) -> datetime:
         raise ValueError("run_at must be in the future")
 
     # Normalize to UTC (though it already should be)
-    return target.astimezone(timezone.utc)
+    return target.astimezone(UTC)
 
 
 @workflow.defn
@@ -167,7 +168,7 @@ class AgentThreadWorkflow:
                         lambda: len(self._event_queue) > 0,
                         timeout=timeout
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Timeout is expected
                     pass
             else:

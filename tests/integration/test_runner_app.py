@@ -1,10 +1,12 @@
 """Integration tests for the Session Runner application."""
 from __future__ import annotations
+
 import pytest
 from fastapi.testclient import TestClient
-from agui_harness.runner.app import create_runner_app, _validate_env
+
 from agui_harness.domain import EngineEvent
-from tests.factories import run_command, fake_driver
+from agui_harness.runner.app import _validate_env, create_runner_app
+from tests.factories import fake_driver, run_command
 
 
 def test_runner_requires_token_and_streams_ndjson():
@@ -133,6 +135,7 @@ def test_ndjson_content_type():
 
 def test_production_driver_factory_selects_claude_code():
     from types import SimpleNamespace
+
     from agui_harness.domain import Engine
     from agui_harness.runner.app import _driver_for
     from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
@@ -142,6 +145,7 @@ def test_production_driver_factory_selects_claude_code():
 
 def test_production_driver_factory_selects_codex():
     from types import SimpleNamespace
+
     from agui_harness.domain import Engine
     from agui_harness.runner.app import _driver_for
     from agui_harness.runner.drivers.codex import CodexDriver

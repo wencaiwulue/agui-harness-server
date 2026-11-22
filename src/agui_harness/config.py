@@ -1,13 +1,16 @@
 import json
 import re
 from typing import Any
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
 from agui_harness.store.webhook_sources import WebhookSource
+
 
 def _validate_webhook_source(source: Any) -> WebhookSource:
     if not isinstance(source, dict):
-        raise ValueError("Each webhook source must be an object")
+        raise TypeError("Each webhook source must be an object")
 
     required_fields = ["token_hash", "user_id", "thread_id"]
     for field in required_fields:
@@ -16,7 +19,7 @@ def _validate_webhook_source(source: Any) -> WebhookSource:
 
     token_hash = source["token_hash"]
     if not isinstance(token_hash, str):
-        raise ValueError("token_hash must be a string")
+        raise TypeError("token_hash must be a string")
     if len(token_hash) != 64:
         raise ValueError("token_hash must be 64 hex characters long")
     if not re.fullmatch(r"^[0-9a-fA-F]+$", token_hash):
@@ -66,7 +69,7 @@ class Settings(BaseSettings):
             except json.JSONDecodeError as e:
                 raise ValueError(f"Invalid JSON in webhook_sources: {e}") from e
         if not isinstance(v, dict):
-            raise ValueError("webhook_sources must be an object/dictionary")
+            raise TypeError("webhook_sources must be an object/dictionary")
 
         validated = {}
         for name, source in v.items():

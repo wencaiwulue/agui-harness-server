@@ -1,10 +1,10 @@
 import json
 import sqlite3
 from datetime import datetime
-import psycopg
-from psycopg.types.json import Jsonb
-from psycopg.rows import dict_row
 
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 TABLES = {
     "threads": ["id", "user_id", "workspace_id", "engine", "model", "created_at"],
@@ -61,7 +61,7 @@ def migrate(source_path: str, postgres_url: str) -> dict[str, int]:
     with psycopg.connect(postgres_url, row_factory=dict_row) as target:
         # Check if target has any data
         target_counts = {}
-        for table in TABLES.keys():
+        for table in TABLES:
             target_counts[table] = target.execute(f"SELECT COUNT(*) FROM {table}").fetchone()["count"]
 
         if any(count > 0 for count in target_counts.values()):

@@ -1,4 +1,5 @@
 import pytest
+
 from agui_harness.domain import Capability
 
 

@@ -3,15 +3,14 @@
 Verifies that AgentThreadWorkflow.start_activity is called with heartbeat_timeout
 for execute_turn, to ensure Temporal detects dead workers within RTO.
 """
-from datetime import timedelta
 import pytest
 
 
 def test_execute_turn_has_heartbeat_timeout_configured():
     """AgentThreadWorkflow configures heartbeat_timeout for execute_turn (≤15s)."""
-    from agui_harness.temporal.workflows import AgentThreadWorkflow
     import inspect
-    import ast
+
+    from agui_harness.temporal.workflows import AgentThreadWorkflow
 
     # Get workflow source code
     source = inspect.getsource(AgentThreadWorkflow)
@@ -35,8 +34,9 @@ def test_execute_turn_has_heartbeat_timeout_configured():
 @pytest.mark.asyncio
 async def test_wait_for_terminal_state_has_eof_backoff():
     """wait_for_terminal_state adds bounded backoff when stream reaches normal EOF."""
-    import scripts.ha_smoke as ha_smoke
     import inspect
+
+    from scripts import ha_smoke
     source = inspect.getsource(ha_smoke.wait_for_terminal_state)
 
     # Verify there's a sleep/backoff in the else clause (no exception)

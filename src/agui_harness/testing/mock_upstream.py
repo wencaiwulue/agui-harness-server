@@ -1,7 +1,9 @@
 import json
 import uuid
+
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
+
 
 def requires_approval(messages):
     for message in messages:

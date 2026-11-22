@@ -1,5 +1,6 @@
 from __future__ import annotations
-from sqlalchemy import Column, DateTime, String, func, UniqueConstraint
+
+from sqlalchemy import Column, DateTime, String, UniqueConstraint, func
 
 from agui_harness.store.models import Base, DialectAgnosticJSON
 

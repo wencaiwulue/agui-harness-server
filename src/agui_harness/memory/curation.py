@@ -6,7 +6,8 @@ Provides:
 - Curation workflow services registry
 """
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta
+
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 

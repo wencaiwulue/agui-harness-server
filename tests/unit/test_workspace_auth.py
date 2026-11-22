@@ -1,5 +1,6 @@
 import pytest
 from fastapi import Request
+
 from agui_harness.api.auth import current_user
 from agui_harness.config import Settings
 from agui_harness.errors import HarnessError

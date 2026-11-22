@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
-from tests.factories import post_run, run_payload, get_events, event_types
+
+from tests.factories import post_run, run_payload
 
 
 def test_cross_user_thread_is_forbidden(client):
@@ -53,7 +54,6 @@ def test_forwarded_props_allows_optional_engine(client):
 
 
 def test_forwarded_props_defaults_workspace_to_default(client):
-    from agui_harness.config import Settings
     payload = run_payload()
     del payload["forwardedProps"]["workspace"]
     response = client.post("/v1/agui/runs", headers={"X-User-ID": "alice"}, json=payload)
@@ -122,7 +122,6 @@ def test_event_replay_last_event_id_takes_precedence_over_after(client):
 
 
 def test_production_factory_wiring():
-    from agui_harness.api.app import create_app
     from agui_harness.config import Settings
     # This should not raise NotImplementedError
     # Test that validation works
@@ -140,9 +139,8 @@ def test_production_factory_wiring():
 
 
 def test_sse_includes_heartbeat():
-    import time
-    from unittest.mock import patch, AsyncMock
-    from fastapi.testclient import TestClient
+    from unittest.mock import AsyncMock, patch
+
     from agui_harness.api.app import create_app
 
     # Create mock services that emit events slowly

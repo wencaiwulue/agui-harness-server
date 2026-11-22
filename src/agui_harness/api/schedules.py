@@ -1,19 +1,19 @@
-import hashlib
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Request
+from temporalio.exceptions import WorkflowAlreadyStartedError
+
 from agui_harness.api.auth import current_user
 from agui_harness.errors import HarnessError
 from agui_harness.temporal.cron import (
     CronWorkflow,
     cron_workflow_id,
-    validate_schedule_id,
     ensure_thread_workflow,
     next_cron_time,
+    validate_schedule_id,
 )
 from agui_harness.temporal.requests import normalize_workspace_id
-from temporalio.exceptions import WorkflowAlreadyStartedError
-
 
 router = APIRouter()
 
@@ -77,7 +77,7 @@ async def create_schedule(body: dict, request: Request):
     # Validate cron expression
     try:
         # Just validate, we don't need the result yet
-        next_cron_time(cron_expression, datetime.now(timezone.utc), user_id, thread_id)
+        next_cron_time(cron_expression, datetime.now(UTC), user_id, thread_id)
     except ValueError as e:
         if "invalid cron expression" in str(e):
             raise HarnessError("INVALID_SCHEDULE", "invalid cron expression", 400)

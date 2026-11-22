@@ -2,24 +2,21 @@
 
 Tests verify the implementation of all 9 requirements with real behavioral tests.
 """
-import asyncio
-import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from agui_harness.domain import RunStatus, Run, Thread, Engine, RunKind
-from agui_harness.store.fencing import (
-    set_fencing_context,
-    get_fencing_context,
-    clear_fencing_context,
-    FencedExecutionError,
-)
-from agui_harness.store.sqlite import SQLiteStore
-from agui_harness.store.inbox import InboxStore
-from agui_harness.store.inbox_models import InboxEventRow
-from sqlalchemy.ext.asyncio import AsyncSession
+import pytest
+
 from agui_harness.api.app import create_app
+from agui_harness.domain import Engine, Run, RunKind, RunStatus, Thread
+from agui_harness.store.fencing import (
+    FencedExecutionError,
+    clear_fencing_context,
+    get_fencing_context,
+    set_fencing_context,
+)
+from agui_harness.store.inbox import InboxStore
+from agui_harness.store.sqlite import SQLiteStore
 
 
 @pytest.fixture(autouse=True)
@@ -140,13 +137,13 @@ async def test_fencing_applies_to_all_state_changes():
 
     with pytest.raises(FencedExecutionError):
         await store.create_lease(
-            "lease-1", "provider-1", "http://example.com", datetime(2100, 1, 1, tzinfo=timezone.utc), "thread-1"
+            "lease-1", "provider-1", "http://example.com", datetime(2100, 1, 1, tzinfo=UTC), "thread-1"
         )
 
     # Create these without fencing first
     clear_fencing_context()
     await store.create_lease(
-        "lease-1", "provider-1", "http://example.com", datetime(2100, 1, 1, tzinfo=timezone.utc), "thread-1"
+        "lease-1", "provider-1", "http://example.com", datetime(2100, 1, 1, tzinfo=UTC), "thread-1"
     )
     await store.create_execution_session(
         "session-1", "backend-1", "native-1", "http://runner", "token",
@@ -202,6 +199,7 @@ def test_app_lifespan_skips_reconcile_in_always_on_mode():
 
     # Create a test for the lifespan logic directly
     import inspect
+
     from agui_harness.api.app import lifespan
 
     # Get the source code of lifespan to verify the logic
@@ -229,7 +227,7 @@ def test_app_lifespan_calls_reconcile_in_legacy_mode():
 async def test_execute_turn_handles_cancel_event():
     """execute_turn handles event_type='cancel' by calling approvals.cancel."""
     from agui_harness.temporal.activities import execute_turn
-    from agui_harness.temporal.services import configure_services, TurnServices
+    from agui_harness.temporal.services import configure_services
 
     cancel_calls = []
     mark_cancelled_calls = []
@@ -284,10 +282,10 @@ async def test_execute_turn_handles_cancel_event():
 
 def test_activities_use_store_get_run():
     """activities.py uses services.runs.store.get_run, not services.runs.get_run."""
-    from agui_harness.temporal import activities
-
     # Read the source code to verify
     import inspect
+
+    from agui_harness.temporal import activities
     src = inspect.getsource(activities)
 
     # Should use store.get_run
@@ -295,7 +293,6 @@ def test_activities_use_store_get_run():
 
     # Should not have a production RunService.get_run method
     # (The fake for testing can have it, but the real one doesn't need it)
-    from agui_harness.core.run_service import RunService
     # RunService can have get_run for backward compatibility but activities should use store directly
 
 
@@ -495,10 +492,11 @@ async def test_infrastructure_errors_not_marked_terminal():
 @pytest.mark.asyncio
 async def test_harness_errors_are_marked_terminal():
     """HarnessError is still marked terminal (non-retryable)."""
+    from temporalio.exceptions import ApplicationError
+
+    from agui_harness.errors import HarnessError
     from agui_harness.temporal.activities import execute_turn
     from agui_harness.temporal.services import configure_services
-    from agui_harness.errors import HarnessError
-    from temporalio.exceptions import ApplicationError
 
     inbox_mark_error_calls = []
 
@@ -625,6 +623,7 @@ async def test_migration_is_idempotent():
 def test_migration_has_column_addition_logic():
     """Migration includes logic to add workflow_run_id column conditionally."""
     import inspect
+
     from agui_harness.store.sqlite import SQLiteStore
 
     src = inspect.getsource(SQLiteStore.migrate)
@@ -637,6 +636,7 @@ def test_migration_has_column_addition_logic():
 def test_postgres_migration_has_column_addition_logic():
     """Postgres migration includes logic to add workflow_run_id column conditionally."""
     import inspect
+
     from agui_harness.store.postgres import PostgresStore
 
     src = inspect.getsource(PostgresStore.migrate)

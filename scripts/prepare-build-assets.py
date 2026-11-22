@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Prepare build assets for offline Docker builds."""
 
-import hashlib
-import os
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlparse
 
 import httpx
 
@@ -19,7 +16,7 @@ MAX_RETRIES = 5
 RETRY_DELAY = 2  # seconds
 
 
-def download_file(url: str, dest: Path, expected_size: int = None) -> None:
+def download_file(url: str, dest: Path, expected_size: int | None = None) -> None:
     """Download a file with resume/retry support."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     temp_path = dest.with_suffix(dest.suffix + ".tmp")
@@ -48,8 +45,7 @@ def download_file(url: str, dest: Path, expected_size: int = None) -> None:
 
                 mode = "ab" if resume_pos > 0 else "wb"
                 with open(temp_path, mode) as f:
-                    for chunk in response.iter_bytes(chunk_size=8192):
-                        f.write(chunk)
+                    f.writelines(response.iter_bytes(chunk_size=8192))
 
                 # Verify download
                 if expected_size is not None and temp_path.stat().st_size != expected_size:

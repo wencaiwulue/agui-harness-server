@@ -1,10 +1,12 @@
 import asyncio
+
 import pytest
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
-from agui_harness.temporal.workflows import AgentThreadWorkflow
-from agui_harness.temporal.activities import execute_turn
+
 from agui_harness.domain import RunStatus
+from agui_harness.temporal.activities import execute_turn
+from agui_harness.temporal.workflows import AgentThreadWorkflow
 
 
 async def _wait_for_processed(handle, expected_count, expected_status=None):
@@ -24,6 +26,7 @@ async def _wait_for_processed(handle, expected_count, expected_status=None):
 @pytest.mark.asyncio
 async def test_workflow_waits_for_resume_and_repeated_interrupts():
     from types import SimpleNamespace
+
     from agui_harness.temporal.services import configure_services
 
     # Track the sequence of service calls

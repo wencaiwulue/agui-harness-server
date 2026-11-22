@@ -1,13 +1,15 @@
 import hashlib
 import json
-from fastapi import APIRouter, Request, Query
+
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
-from agui_harness.agui.sse import SseEncoder, EventStreamer
+
+from agui_harness.agui.sse import EventStreamer, SseEncoder
 from agui_harness.agui.sse_heartbeat import with_sse_heartbeat
 from agui_harness.api.auth import current_user
 from agui_harness.api.schemas import RunAgentInput
+from agui_harness.domain import Engine, RunStatus
 from agui_harness.errors import HarnessError
-from agui_harness.domain import RunStatus, RunKind, Engine
 
 router = APIRouter()
 
@@ -127,8 +129,9 @@ async def start_run(body: RunAgentInput, request: Request):
                     # Look for existing AG-UI event with this run_id
                     existing_event = None
                     async with request.app.state.runs.store.engine.begin() as session:
-                        from agui_harness.store.inbox_models import InboxEventRow
                         from sqlalchemy import select
+
+                        from agui_harness.store.inbox_models import InboxEventRow
                         result = await session.execute(
                             select(InboxEventRow).where(
                                 InboxEventRow.source == "agui",
@@ -164,19 +167,13 @@ async def start_run(body: RunAgentInput, request: Request):
             )
 
     # First try to create inbox event (commit before signal)
-    try:
-        inbox_event, duplicate = await request.app.state.inbox.create_ag_ui_event(
-            user_id=user_id,
-            thread_id=body.threadId,
-            run_id=body.runId,
-            event_type=event_type,
-            raw_request=raw
-        )
-    except HarnessError:
-        raise
-    except Exception:
-        # DB/infrastructure error during create_ag_ui_event - don't create failed run
-        raise
+    inbox_event, duplicate = await request.app.state.inbox.create_ag_ui_event(
+        user_id=user_id,
+        thread_id=body.threadId,
+        run_id=body.runId,
+        event_type=event_type,
+        raw_request=raw
+    )
 
     if not duplicate:
         # Only dispatch if not duplicate

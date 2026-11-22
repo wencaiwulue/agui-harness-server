@@ -6,15 +6,14 @@ only marking events as dispatched when successfully sent to Temporal.
 """
 import asyncio
 import logging
-from typing import Optional, Callable, Any
+from typing import Any
 
 from temporalio.client import Client
 
+from agui_harness.errors import HarnessError
 from agui_harness.store.inbox import InboxStore
 from agui_harness.temporal.client import dispatch_inbox_event
 from agui_harness.temporal.workflows import AgentThreadWorkflow
-from agui_harness.errors import HarnessError
-
 
 # Logger with no sensitive information
 logger = logging.getLogger(__name__)
@@ -52,8 +51,8 @@ class InboxRecoveryService:
         self.task_queue = task_queue
         self.loop_interval_seconds = loop_interval_seconds
         self.batch_limit = batch_limit
-        self._stop_event: Optional[asyncio.Event] = None
-        self._task: Optional[asyncio.Task[None]] = None
+        self._stop_event: asyncio.Event | None = None
+        self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         """Start the background recovery loop."""
@@ -74,7 +73,7 @@ class InboxRecoveryService:
             try:
                 await asyncio.wait_for(self._task, timeout=10.0)
                 logger.info("InboxRecoveryService stopped gracefully")
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("InboxRecoveryService stop timed out, canceling task")
                 self._task.cancel()
                 try:
@@ -104,7 +103,7 @@ class InboxRecoveryService:
                     self._stop_event.wait(),
                     timeout=self.loop_interval_seconds
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Timeout is expected - continue loop
                 pass
 

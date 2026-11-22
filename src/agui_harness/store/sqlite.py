@@ -1,39 +1,41 @@
 from __future__ import annotations
-from datetime import datetime, timedelta, timezone
+
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from agui_harness.domain import (
+    CredentialLease,
     Engine,
+    ExecutionSession,
+    ExecutionSessionStatus,
+    InterruptRecord,
+    InterruptStatus,
+    Run,
     RunKind,
     RunStatus,
-    Thread,
-    Run,
-    StoredEvent,
-    ExecutionSession,
     SessionSpec,
-    CredentialLease,
-    InterruptStatus,
-    InterruptRecord,
-    ExecutionSessionStatus,
+    StoredEvent,
+    Thread,
 )
 from agui_harness.errors import HarnessError
 from agui_harness.ports.store import StateStore
-from agui_harness.store.models import (
-    Base,
-    ThreadRow,
-    RunRow,
-    EventRow,
-    InterruptRow,
-    ExecutionSessionRow,
-    CredentialLeaseRow,
-)
-from agui_harness.store.fencing import get_fencing_context, FencedExecutionError
+
 # Import inbox models to ensure they're registered with Base.metadata
 from agui_harness.store import inbox_models  # noqa: F401
+from agui_harness.store.fencing import FencedExecutionError, get_fencing_context
 from agui_harness.store.inbox_models import InboxEventRow
+from agui_harness.store.models import (
+    Base,
+    CredentialLeaseRow,
+    EventRow,
+    ExecutionSessionRow,
+    InterruptRow,
+    RunRow,
+    ThreadRow,
+)
 
 
 def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
@@ -46,7 +48,7 @@ def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
         request=row.request_json,
         response=row.response_json,
         status=row.status,
-        expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at else None,
+        expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at else None,
         resolution_run_id=row.resolution_run_id,
     )
 
@@ -129,17 +131,16 @@ class SQLiteStore(StateStore):
         self, thread_id: str, user_id: str, workspace_id: str, engine: Engine, model: str | None
     ) -> Thread:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = ThreadRow(
-                    id=thread_id,
-                    user_id=user_id,
-                    workspace_id=workspace_id,
-                    engine=engine,
-                    model=model,
-                )
-                session.add(row)
-                return Thread(row.id, row.user_id, row.workspace_id, row.engine, row.model)
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = ThreadRow(
+                id=thread_id,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                engine=engine,
+                model=model,
+            )
+            session.add(row)
+            return Thread(row.id, row.user_id, row.workspace_id, row.engine, row.model)
 
     async def get_thread(self, thread_id: str) -> Thread | None:
         async with AsyncSession(self.engine) as session:
@@ -225,22 +226,21 @@ class SQLiteStore(StateStore):
 
     async def append_event(self, run: Run, event_type: str, payload: dict[str, Any]) -> StoredEvent:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                next_seq = await session.scalar(
-                    select(func.coalesce(func.max(EventRow.seq), 0) + 1).where(
-                        EventRow.thread_id == run.thread_id
-                    )
+        async with AsyncSession(self.engine) as session, session.begin():
+            next_seq = await session.scalar(
+                select(func.coalesce(func.max(EventRow.seq), 0) + 1).where(
+                    EventRow.thread_id == run.thread_id
                 )
-                row = EventRow(
-                    thread_id=run.thread_id,
-                    run_id=run.id,
-                    seq=next_seq,
-                    type=event_type,
-                    payload_json=payload,
-                )
-                session.add(row)
-                return StoredEvent(next_seq, run.thread_id, run.id, event_type, payload)
+            )
+            row = EventRow(
+                thread_id=run.thread_id,
+                run_id=run.id,
+                seq=next_seq,
+                type=event_type,
+                payload_json=payload,
+            )
+            session.add(row)
+            return StoredEvent(next_seq, run.thread_id, run.id, event_type, payload)
 
     async def list_events(
         self, thread_id: str, after: int = 0, run_id: str | None = None, limit: int = 1000
@@ -276,43 +276,42 @@ class SQLiteStore(StateStore):
         lease: CredentialLease,
     ) -> ExecutionSession:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = ExecutionSessionRow(
-                    id=session_id,
-                    backend_ref=backend_ref,
-                    native_session_ref=native_session_ref,
-                    runner_url=runner_url,
-                    thread_id=thread_id,
-                    user_id=user_id,
-                    engine=engine,
-                    workspace_path=workspace_path,
-                    home_path=home_path,
-                    pvc_name=pvc_name,
-                    model=model,
-                    status=ExecutionSessionStatus.ACTIVE,
-                    cleaned_up=0,
-                )
-                session.add(row)
-                spec = SessionSpec(
-                    thread_id=row.thread_id,
-                    user_id=row.user_id,
-                    engine=row.engine,
-                    workspace_path=row.workspace_path,
-                    home_path=row.home_path,
-                    pvc_name=row.pvc_name,
-                    model=row.model,
-                    lease=lease,
-                    native_session_ref=row.native_session_ref,
-                )
-                return ExecutionSession(
-                    id=row.id,
-                    backend_ref=row.backend_ref,
-                    native_session_ref=row.native_session_ref,
-                    runner_url=row.runner_url,
-                    runner_token=runner_token,
-                    spec=spec,
-                )
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = ExecutionSessionRow(
+                id=session_id,
+                backend_ref=backend_ref,
+                native_session_ref=native_session_ref,
+                runner_url=runner_url,
+                thread_id=thread_id,
+                user_id=user_id,
+                engine=engine,
+                workspace_path=workspace_path,
+                home_path=home_path,
+                pvc_name=pvc_name,
+                model=model,
+                status=ExecutionSessionStatus.ACTIVE,
+                cleaned_up=0,
+            )
+            session.add(row)
+            spec = SessionSpec(
+                thread_id=row.thread_id,
+                user_id=row.user_id,
+                engine=row.engine,
+                workspace_path=row.workspace_path,
+                home_path=row.home_path,
+                pvc_name=row.pvc_name,
+                model=row.model,
+                lease=lease,
+                native_session_ref=row.native_session_ref,
+            )
+            return ExecutionSession(
+                id=row.id,
+                backend_ref=row.backend_ref,
+                native_session_ref=row.native_session_ref,
+                runner_url=row.runner_url,
+                runner_token=runner_token,
+                spec=spec,
+            )
 
     async def active_execution_sessions(self) -> list[ExecutionSession]:
         async with AsyncSession(self.engine) as session:
@@ -351,38 +350,35 @@ class SQLiteStore(StateStore):
 
     async def complete_execution_session(self, session_id: str, final_status: ExecutionSessionStatus) -> None:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(ExecutionSessionRow, session_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Execution session not found", 404)
-                row.status = final_status
-                row.cleaned_up = 1
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(ExecutionSessionRow, session_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Execution session not found", 404)
+            row.status = final_status
+            row.cleaned_up = 1
 
     async def create_lease(
         self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime, thread_id: str
     ) -> None:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = CredentialLeaseRow(
-                    id=lease_id,
-                    provider_ref=provider_ref,
-                    endpoint=endpoint,
-                    expires_at=expires_at,
-                    revoked=0,
-                    thread_id=thread_id,
-                )
-                session.add(row)
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = CredentialLeaseRow(
+                id=lease_id,
+                provider_ref=provider_ref,
+                endpoint=endpoint,
+                expires_at=expires_at,
+                revoked=0,
+                thread_id=thread_id,
+            )
+            session.add(row)
 
     async def revoke_lease(self, lease_id: str) -> None:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(CredentialLeaseRow, lease_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Credential lease not found", 404)
-                row.revoked = 1
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(CredentialLeaseRow, lease_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Credential lease not found", 404)
+            row.revoked = 1
 
     async def active_leases(self) -> list[CredentialLease]:
         async with AsyncSession(self.engine) as session:
@@ -397,7 +393,7 @@ class SQLiteStore(StateStore):
                     provider_ref=row.id,
                     endpoint=row.endpoint,
                     token="",  # Empty token for recovery safety
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
+                    expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
                 )
                 for row in rows
             ]
@@ -414,7 +410,7 @@ class SQLiteStore(StateStore):
                     row.status,
                     row.request_hash,
                     row.error_code,
-                    row.started_at.replace(tzinfo=timezone.utc) if row.started_at and row.started_at.tzinfo is None else row.started_at
+                    row.started_at.replace(tzinfo=UTC) if row.started_at and row.started_at.tzinfo is None else row.started_at
                 )
                 for row in rows
             ]
@@ -430,22 +426,21 @@ class SQLiteStore(StateStore):
         ttl_seconds: int,
     ) -> InterruptRecord:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                # Store naive UTC datetime in SQLite
-                expires_at = datetime.utcnow() + timedelta(seconds=ttl_seconds)
-                row = InterruptRow(
-                    id=interrupt_id,
-                    thread_id=thread_id,
-                    origin_run_id=origin_run_id,
-                    tool_call_id=tool_call_id,
-                    engine_ref=engine_ref,
-                    request_json=request,
-                    status=InterruptStatus.OPEN,
-                    expires_at=expires_at,
-                )
-                session.add(row)
-                return _interrupt_row_to_record(row)
+        async with AsyncSession(self.engine) as session, session.begin():
+            # Store naive UTC datetime in SQLite
+            expires_at = datetime.utcnow() + timedelta(seconds=ttl_seconds)
+            row = InterruptRow(
+                id=interrupt_id,
+                thread_id=thread_id,
+                origin_run_id=origin_run_id,
+                tool_call_id=tool_call_id,
+                engine_ref=engine_ref,
+                request_json=request,
+                status=InterruptStatus.OPEN,
+                expires_at=expires_at,
+            )
+            session.add(row)
+            return _interrupt_row_to_record(row)
 
     async def open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
         async with AsyncSession(self.engine) as session:
@@ -596,16 +591,15 @@ class SQLiteStore(StateStore):
                     provider_ref=row.id,
                     endpoint=row.endpoint,
                     token="",  # Empty token for safety
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
+                    expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
                 )
                 for row in rows
             ]
 
     async def update_native_session_ref(self, session_id: str, native_session_ref: str) -> None:
         await self._verify_fencing()
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(ExecutionSessionRow, session_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Execution session not found", 404)
-                row.native_session_ref = native_session_ref
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(ExecutionSessionRow, session_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Execution session not found", 404)
+            row.native_session_ref = native_session_ref

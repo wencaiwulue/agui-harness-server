@@ -1,13 +1,18 @@
 import json
 import re
 from dataclasses import replace
+from unittest.mock import patch
+
 import httpx
 import pytest
 import respx
 from kubernetes import client
-from unittest.mock import patch
+
 from agui_harness.domain import Capability
-from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend, _is_not_found
+from agui_harness.execution.kubernetes_gvisor import (
+    KubernetesGVisorBackend,
+    _is_not_found,
+)
 from agui_harness.testing.fakes import FakeKubernetesClient
 
 
@@ -322,7 +327,7 @@ def test_pod_for_requires_lease(session_spec):
     backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
 
     # Create a spec without lease
-    from agui_harness.domain import SessionSpec, Engine
+    from agui_harness.domain import Engine, SessionSpec
     spec_without_lease = SessionSpec(
         thread_id="thread-1",
         user_id="alice",
@@ -344,7 +349,7 @@ def test_ensure_session_requires_lease_upfront(session_spec):
     backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
 
     # Create a spec without lease
-    from agui_harness.domain import SessionSpec, Engine
+    from agui_harness.domain import Engine, SessionSpec
     spec_without_lease = SessionSpec(
         thread_id="thread-1",
         user_id="alice",

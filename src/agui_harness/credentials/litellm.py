@@ -1,6 +1,9 @@
 from __future__ import annotations
-from datetime import datetime, timedelta, timezone
+
+from datetime import UTC, datetime, timedelta
+
 import httpx
+
 from agui_harness.domain import CredentialLease
 from agui_harness.errors import HarnessError
 
@@ -27,9 +30,9 @@ class LiteLLMCredentialBroker:
             raise HarnessError("CREDENTIAL_ERROR", "credential response lacks a revocation reference", 503)
         expires = data.get("expires")
         expires_at = (
-            datetime.fromisoformat(expires.replace("Z", "+00:00"))
+            datetime.fromisoformat(expires)
             if expires
-            else datetime.now(timezone.utc) + timedelta(minutes=15)
+            else datetime.now(UTC) + timedelta(minutes=15)
         )
         return CredentialLease(
             provider_ref,

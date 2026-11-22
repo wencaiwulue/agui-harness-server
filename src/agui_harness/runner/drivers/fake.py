@@ -1,6 +1,8 @@
 """Fake harness driver for testing."""
 from __future__ import annotations
-from typing import AsyncIterator
+
+from collections.abc import AsyncIterator
+
 from agui_harness.domain import EngineEvent
 from agui_harness.runner.drivers.base import BaseDriver
 
@@ -19,7 +21,6 @@ class FakeDriver(BaseDriver):
 
     async def start_session(self, spec) -> None:
         """Start a session - no-op for fake."""
-        pass
 
     async def start_turn(self, command) -> AsyncIterator[EngineEvent]:
         """Start a turn and yield the predefined events."""
@@ -33,8 +34,6 @@ class FakeDriver(BaseDriver):
 
     async def cancel(self, run_id: str) -> None:
         """Cancel - no-op for fake."""
-        pass
 
     async def close(self) -> None:
         """Close - no-op for fake."""
-        pass

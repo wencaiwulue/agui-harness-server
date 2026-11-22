@@ -1,6 +1,9 @@
 """Session Runner protocol."""
 from __future__ import annotations
-from typing import AsyncIterator, Protocol
+
+from collections.abc import AsyncIterator
+from typing import Protocol
+
 from agui_harness.domain import EngineEvent
 
 

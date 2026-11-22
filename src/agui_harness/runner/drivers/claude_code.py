@@ -3,26 +3,26 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
 
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
 )
 from claude_agent_sdk.types import (
+    AssistantMessage,
     PermissionResultAllow,
     PermissionResultDeny,
-    ToolPermissionContext,
-    StreamEvent,
-    AssistantMessage,
-    UserMessage,
     ResultMessage,
+    StreamEvent,
     TextBlock,
-    ToolUseBlock,
+    ToolPermissionContext,
     ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
 )
 
-from agui_harness.domain import EngineEvent, ApprovalDecision
+from agui_harness.domain import ApprovalDecision, EngineEvent
 from agui_harness.runner.drivers.base import BaseDriver
 
 
@@ -318,7 +318,7 @@ class ClaudeCodeDriver(BaseDriver):
             self._stream_task.cancel()
             try:
                 await asyncio.wait_for(self._stream_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
+            except (TimeoutError, asyncio.CancelledError):
                 pass
 
         # Deny any pending permissions

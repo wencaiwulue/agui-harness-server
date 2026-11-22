@@ -1,15 +1,18 @@
 import asyncio
 import logging
-from temporalio import activity
-from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError, CancelledError
-from typing import Any, Dict
-from datetime import timedelta
+from typing import Any
 
-from agui_harness.temporal.services import get_services
+from temporalio import activity
+from temporalio.exceptions import ApplicationError, CancelledError
+
 from agui_harness.domain import RunStatus
-from agui_harness.store.fencing import set_fencing_context, clear_fencing_context, FencedExecutionError
 from agui_harness.errors import HarnessError
+from agui_harness.store.fencing import (
+    FencedExecutionError,
+    clear_fencing_context,
+    set_fencing_context,
+)
+from agui_harness.temporal.services import get_services
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +103,7 @@ async def execute_turn(event: dict) -> str:
 
     try:
         # Extract request and request_hash from payload (support envelope format)
-        payload = event.get("payload", {}) if isinstance(event.get("payload"), dict) else event.get("payload", {})
+        payload = event.get("payload", {})
         if isinstance(payload, dict) and "request" in payload and "request_hash" in payload:
             # Envelope format: use request and request_hash directly
             request = payload["request"]
@@ -254,7 +257,7 @@ async def execute_turn(event: dict) -> str:
                 while not stream_complete.is_set():
                     try:
                         await asyncio.wait_for(stream_complete.wait(), timeout=1.0)
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         activity.heartbeat()
 
             heartbeat_task = asyncio.create_task(heartbeat_loop())
@@ -273,7 +276,6 @@ async def execute_turn(event: dict) -> str:
                             logger.info(f"Successfully marked inbox event {event_id} as cancelled")
                         except FencedExecutionError:
                             logger.warning(f"FencedExecutionError when marking inbox event {event_id} as cancelled - already claimed by another workflow")
-                            pass
                         except Exception as e:
                             logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled: {e}")
                             raise
@@ -283,7 +285,6 @@ async def execute_turn(event: dict) -> str:
                         logger.info(f"Successfully called approvals.cancel for run {run.id}")
                     except Exception as e:
                         logger.warning(f"Error when calling approvals.cancel: {e}")
-                        pass
                     raise
             finally:
                 stream_complete.set()
@@ -323,7 +324,6 @@ async def execute_turn(event: dict) -> str:
             except FencedExecutionError:
                 # Another worker already marked it terminal - okay
                 logger.warning(f"FencedExecutionError when updating inbox event {event_id}")
-                pass
 
         return final_status
 
@@ -377,10 +377,8 @@ async def execute_turn(event: dict) -> str:
                 logger.info(f"Successfully marked inbox event {event_id} as cancelled at outer level")
             except FencedExecutionError:
                 logger.warning(f"FencedExecutionError when marking inbox event {event_id} as cancelled at outer level")
-                pass
             except Exception as e:
                 logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled at outer level: {e}")
-                pass
         raise
 
     except Exception:
@@ -432,8 +430,8 @@ async def execute_turn(event: dict) -> str:
 
 @activity.defn
 async def publish_cron_event(
-    event: Dict[str, Any]
-) -> Dict[str, Any]:
+    event: dict[str, Any]
+) -> dict[str, Any]:
     """
     Activity that publishes a cron occurrence by committing it to the inbox.
 
@@ -534,7 +532,7 @@ async def publish_cron_event(
 
 
 @activity.defn
-async def dispatch_cron_event(inbox_event: Dict[str, Any]) -> None:
+async def dispatch_cron_event(inbox_event: dict[str, Any]) -> None:
     """
     Activity that dispatches a committed cron event via Temporal dispatch.
 

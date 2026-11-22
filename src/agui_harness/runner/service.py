@@ -1,8 +1,10 @@
 """Session Runner service."""
 from __future__ import annotations
-from typing import AsyncIterator, Set
+
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
+
 from agui_harness.domain import ApprovalDecision, EngineEvent, StartRunCommand
 
 
@@ -13,7 +15,7 @@ class RunnerService:
         """Initialize with driver and optional spec."""
         self.driver = driver
         self.spec = spec
-        self.paused_runs: Set[str] = set()
+        self.paused_runs: set[str] = set()
 
     async def start(self, command: StartRunCommand) -> AsyncIterator[EngineEvent]:
         """Start a run with the given command."""

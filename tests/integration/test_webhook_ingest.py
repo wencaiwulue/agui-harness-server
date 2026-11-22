@@ -1,12 +1,12 @@
 """Tests for webhook ingestion endpoint."""
 import hashlib
-import hmac
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch, AsyncMock
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def test_webhook_endpoint_not_found_when_always_on_disabled():
@@ -29,7 +29,6 @@ def test_webhook_endpoint_returns_404_for_unknown_source():
     """Test that unknown source returns safe 404."""
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
-    from agui_harness.store.webhook_sources import WebhookSource
 
     mock_runs = MagicMock()
     mock_runs.settings = Settings(always_on_enabled=True)
@@ -156,10 +155,11 @@ def test_webhook_endpoint_rejects_forbidden_override_fields():
 
 def test_webhook_endpoint_rejects_thread_id_mismatch():
     """Test that thread_id in body must match config.thread_id if present."""
+    from unittest.mock import AsyncMock
+
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
     from agui_harness.store.webhook_sources import WebhookSource
-    from unittest.mock import AsyncMock
 
     mock_thread = MagicMock()
     mock_thread.id = "t1"
@@ -340,9 +340,9 @@ async def test_webhook_accepts_once_and_rejects_duplicates_with_inbox(store):
     """Test that first request creates inbox event, duplicate returns same event_id."""
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
-    from agui_harness.store.webhook_sources import WebhookSource
+    from agui_harness.domain import Engine
     from agui_harness.store.inbox import InboxStore
-    from agui_harness.domain import Thread, Engine
+    from agui_harness.store.webhook_sources import WebhookSource
 
     # Create real thread in store
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
@@ -438,8 +438,8 @@ async def test_webhook_accepts_once_and_rejects_duplicates_with_inbox(store):
 @pytest.mark.asyncio
 async def test_inbox_event_shape_consistency(store):
     """Test that new insert and duplicate read return identical dictionary shapes."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
+    from agui_harness.store.inbox import InboxStore
 
     # Create real thread in store
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
@@ -498,16 +498,15 @@ async def test_inbox_event_shape_consistency(store):
 @pytest.mark.asyncio
 async def test_followup_event_duplicate_detection(store):
     """Test followup event deduplication with forced collision using explicit source_event_id."""
-    from agui_harness.store.inbox import InboxStore
     from agui_harness.domain import Engine
-    from datetime import datetime, timedelta, timezone
+    from agui_harness.store.inbox import InboxStore
 
     # Create real thread in store
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
 
     inbox = InboxStore(store)
 
-    run_at = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    run_at = (datetime.now(UTC) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
 
     # First insert
     event1, duplicate1 = await inbox.create_followup_event(
@@ -552,10 +551,9 @@ async def test_webhook_inbox_commit_failure_prevents_signal(store):
     """Test that database failure prevents sending Temporal signal."""
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
-    from agui_harness.store.webhook_sources import WebhookSource
-    from agui_harness.store.inbox import InboxStore
-    from agui_harness.domain import Thread, Engine
+    from agui_harness.domain import Engine
     from agui_harness.errors import HarnessError
+    from agui_harness.store.webhook_sources import WebhookSource
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
 
@@ -610,9 +608,9 @@ async def test_webhook_signal_failure_returns_error(store):
     """Test that Temporal signal failure returns error but leaves inbox event."""
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
-    from agui_harness.store.webhook_sources import WebhookSource
+    from agui_harness.domain import Engine
     from agui_harness.store.inbox import InboxStore
-    from agui_harness.domain import Thread, Engine
+    from agui_harness.store.webhook_sources import WebhookSource
 
     await store.create_thread("t1", "alice", "ws1", Engine.CLAUDE_CODE, None)
 

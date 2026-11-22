@@ -1,15 +1,21 @@
-import pytest
 import json
-import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
+import pytest
 from fastapi.testclient import TestClient
-from tests.factories import post_run, get_events, event_sequences, partial_resume, normal_request, approval_request
-from agui_harness.testing.fakes import FakeExecutionBackend
-from agui_harness.domain import EngineEvent, Capability
-from agui_harness.config import Settings
-from agui_harness.core.run_service import RunService
-from agui_harness.core.approval_service import ApprovalService
+
 from agui_harness.api.app import create_app
+from agui_harness.config import Settings
+from agui_harness.core.approval_service import ApprovalService
+from agui_harness.core.run_service import RunService
+from agui_harness.domain import EngineEvent
+from agui_harness.testing.fakes import FakeExecutionBackend
+from tests.factories import (
+    event_sequences,
+    get_events,
+    partial_resume,
+    post_run,
+)
 
 
 class AlternateBackend(FakeExecutionBackend):
@@ -17,7 +23,6 @@ class AlternateBackend(FakeExecutionBackend):
         super().__init__()
 
     # Just use the parent capabilities() implementation that sets capabilities_called
-    pass
 
 
 @pytest.fixture
@@ -27,9 +32,9 @@ def alternate_execution():
 
 @pytest.fixture
 def alternate_client(store, alternate_execution, fake_credentials, workspace_provider, settings):
-    from agui_harness.core.run_service import RunService
-    from agui_harness.core.approval_service import ApprovalService
     from agui_harness.api.app import create_app
+    from agui_harness.core.approval_service import ApprovalService
+    from agui_harness.core.run_service import RunService
 
     run_service = RunService(
         store=store,
@@ -349,7 +354,7 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
     # Manually expire Alice's interrupt (simulate timeout)
     import asyncio
     expired = asyncio.get_event_loop().run_until_complete(
-        approval_service.expire_due(datetime.now(timezone.utc) + timedelta(hours=1))
+        approval_service.expire_due(datetime.now(UTC) + timedelta(hours=1))
     )
 
     # Now try to resume Alice's expired interrupt
@@ -399,7 +404,6 @@ def test_control_plane_restart_handles_execution_unknown(client, fake_execution,
     # This means the execution_for dict is empty, and we have no active sessions
     from agui_harness.testing.fakes import FakeCredentialBroker
     from agui_harness.workspace.pvc import PvcWorkspaceProvider
-    from agui_harness.config import Settings
 
     new_fake = FakeExecutionBackend()
     new_creds = FakeCredentialBroker()

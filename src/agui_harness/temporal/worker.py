@@ -17,28 +17,29 @@ Constraints:
 """
 import asyncio
 import logging
-from typing import Any, Sequence, Set
+from collections.abc import Sequence
+from typing import Any
 
-from temporalio.client import Client
-from temporalio.worker import Worker
-from temporalio.exceptions import WorkflowAlreadyStartedError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from temporalio.client import Client
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.worker import Worker
 
 from agui_harness.config import Settings
-from agui_harness.temporal.workflows import AgentThreadWorkflow
+from agui_harness.core.bootstrap import build_services
+from agui_harness.memory.client import LiteLLMSummaryClient
+from agui_harness.memory.curation import configure_curation_service, curate_user_memory
+from agui_harness.memory.service import MemoryService
+from agui_harness.store.inbox import InboxStore
+from agui_harness.store.memory_models import MemoryDocumentRow
+from agui_harness.store.models import ThreadRow
+from agui_harness.temporal.activities import execute_turn
 from agui_harness.temporal.cron import CronWorkflow
 from agui_harness.temporal.curation_workflow import MemoryCurationWorkflow
-from agui_harness.temporal.activities import execute_turn
-from agui_harness.memory.curation import curate_user_memory, configure_curation_service
-from agui_harness.temporal.services import configure_services
-from agui_harness.core.bootstrap import build_services
-from agui_harness.memory.service import MemoryService
-from agui_harness.memory.client import LiteLLMSummaryClient
-from agui_harness.store.models import ThreadRow
-from agui_harness.store.memory_models import MemoryDocumentRow
-from agui_harness.store.inbox import InboxStore
 from agui_harness.temporal.recovery import InboxRecoveryService
+from agui_harness.temporal.services import configure_services
+from agui_harness.temporal.workflows import AgentThreadWorkflow
 
 # Logger with no sensitive information
 logger = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ def registered_activities() -> list[Any]:
 
     Returns exactly: execute_turn, curate_user_memory, publish_cron_event, dispatch_cron_event
     """
-    from agui_harness.temporal.activities import publish_cron_event, dispatch_cron_event
+    from agui_harness.temporal.activities import dispatch_cron_event, publish_cron_event
     return [execute_turn, curate_user_memory, publish_cron_event, dispatch_cron_event]
 
 
@@ -126,7 +127,7 @@ async def _discover_user_ids(session: AsyncSession) -> Sequence[str]:
     Returns:
         Sequence of distinct user IDs, empty on failure
     """
-    user_ids: Set[str] = set()
+    user_ids: set[str] = set()
 
     try:
         # First query: user_ids from threads
@@ -204,7 +205,7 @@ async def _discovery_loop(
         # Wait for interval or stop signal
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # Timeout is expected - continue loop
             pass
 
@@ -317,7 +318,7 @@ async def main(
         # Wait for discovery loop to finish
         try:
             await asyncio.wait_for(discovery_task, timeout=5.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning("Discovery loop did not stop gracefully")
 
         # Clean up resources

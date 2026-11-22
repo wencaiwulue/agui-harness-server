@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 import pytest
 
 
@@ -6,13 +7,13 @@ def test_next_cron_time_validation():
     """Test validation of next_cron_time function."""
     from agui_harness.temporal.cron import next_cron_time
 
-    now = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
 
     # Valid case: cron "0 3 * * *" at 2026-01-01T00:00:00Z
     # Next should be same day at 03:00:00 UTC
     next_time, event_id = next_cron_time("0 3 * * *", now, "alice", "t1")
     assert next_time.isoformat() == "2026-01-01T03:00:00+00:00"
-    assert next_time.tzinfo == timezone.utc
+    assert next_time.tzinfo == UTC
     assert event_id == "cron:alice:t1:2026-01-01T03:00:00Z"
 
     # Another valid case: hourly cron
@@ -51,7 +52,7 @@ def test_cron_event_id_deterministic():
     """Test that event IDs are deterministic for same cron time."""
     from agui_harness.temporal.cron import next_cron_time
 
-    now = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
 
     # Same inputs give same event ID
     next_time1, event_id1 = next_cron_time("0 3 * * *", now, "alice", "t1")

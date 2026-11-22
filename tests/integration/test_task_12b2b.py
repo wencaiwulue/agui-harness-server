@@ -9,32 +9,30 @@ Requirements:
 6. Fix any ActivityHandle/cancellation defects exposed by the real test, including current-run and cancel inbox terminal states. Keep safe logging and asyncio.TimeoutError-only followup waits.
 """
 import asyncio
-import pytest
-from datetime import datetime, timezone, timedelta
-from typing import Any
 
+import pytest
+from httpx import ASGITransport, AsyncClient
+from temporalio.exceptions import CancelledError as TemporalCancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
-from temporalio.client import Client
-from temporalio.exceptions import CancelledError as TemporalCancelledError
 
-from agui_harness.temporal.workflows import AgentThreadWorkflow
-from agui_harness.temporal.activities import execute_turn, publish_cron_event, dispatch_cron_event
-from agui_harness.temporal.cron import CronWorkflow
+from agui_harness.api.app import create_app
+from agui_harness.config import Settings
+from agui_harness.core.approval_service import ApprovalService
+from agui_harness.core.run_service import RunService
+from agui_harness.domain import Engine, EngineEvent, RunKind, RunStatus
+from agui_harness.store.inbox import InboxStore
+from agui_harness.store.sqlite import SQLiteStore
+from agui_harness.temporal.activities import (
+    execute_turn,
+    publish_cron_event,
+)
+from agui_harness.temporal.client import thread_workflow_id
 from agui_harness.temporal.recovery import InboxRecoveryService
 from agui_harness.temporal.services import configure_services
-from agui_harness.temporal.client import thread_workflow_id, dispatch_inbox_event
-from agui_harness.domain import RunStatus, Engine, RunKind, EngineEvent
-from agui_harness.store.sqlite import SQLiteStore
-from agui_harness.store.inbox import InboxStore
-from agui_harness.testing.fakes import FakeExecutionBackend, FakeCredentialBroker
+from agui_harness.temporal.workflows import AgentThreadWorkflow
+from agui_harness.testing.fakes import FakeCredentialBroker, FakeExecutionBackend
 from agui_harness.workspace.pvc import PvcWorkspaceProvider
-from agui_harness.core.run_service import RunService
-from agui_harness.core.approval_service import ApprovalService
-from agui_harness.config import Settings
-from agui_harness.api.app import create_app
-from agui_harness.errors import HarnessError
-from httpx import AsyncClient, ASGITransport
 
 
 async def _wait_for_processed(handle, expected_count, expected_status=None, timeout_seconds=10.0):
@@ -87,8 +85,9 @@ async def _wait_for_run_status(store, run_id: str, expected_status: RunStatus, t
 
 async def _count_inbox_events(store, source: str | None = None):
     """Count inbox events in the store."""
+    from sqlalchemy import func, select
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy import select, func
+
     from agui_harness.store.inbox_models import InboxEventRow
     async with AsyncSession(store.engine) as session:
         stmt = select(func.count()).select_from(InboxEventRow)
@@ -284,7 +283,7 @@ async def test_real_blocking_http_cancel_acceptance(tmp_path):
         async def start_run(self, session, command):
             # First yield session_ref
             if not self.session_ref_emitted:
-                native_ref = f"native-session-blocking"
+                native_ref = "native-session-blocking"
                 yield EngineEvent("session_ref", {"reference": native_ref})
                 self.session_ref_emitted = True
 
@@ -294,7 +293,7 @@ async def test_real_blocking_http_cancel_acceptance(tmp_path):
             # Now block until cancelled
             try:
                 await asyncio.wait_for(self.blocking_event.wait(), timeout=30.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
 
             # Always yield completed after being released
@@ -303,7 +302,6 @@ async def test_real_blocking_http_cancel_acceptance(tmp_path):
         async def cancel_run(self, session, run_id):
             self.cancelled_run_id = run_id
             self.blocking_event.set()
-            return None
 
     execution = BlockingExecutionBackend()
     credentials = FakeCredentialBroker()
@@ -379,8 +377,9 @@ async def test_real_blocking_http_cancel_acceptance(tmp_path):
                 assert final_run.status == RunStatus.CANCELLED
 
                 # 6. Assert original prompt inbox cancelled and cancel inbox cancelled
-                from sqlalchemy.ext.asyncio import AsyncSession
                 from sqlalchemy import select
+                from sqlalchemy.ext.asyncio import AsyncSession
+
                 from agui_harness.store.inbox_models import InboxEventRow
 
                 async with AsyncSession(store.engine) as session:
@@ -466,7 +465,7 @@ async def test_activity_handle_submit_cancel_distinguishes_workflow_cancellation
             # Wait until told to continue
             try:
                 await asyncio.wait_for(execution_continue.wait(), timeout=30.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             return RunStatus.SUCCEEDED, None, None
 
@@ -666,7 +665,7 @@ async def test_cron_workflow_time_skipping_real_integration():
     inbox = InboxStore(store)
 
     # Create mock temporal client
-    from unittest.mock import MagicMock, AsyncMock
+    from unittest.mock import AsyncMock, MagicMock
     mock_client = MagicMock()
     mock_client.start_workflow = AsyncMock()
     mock_client.get_workflow_handle = MagicMock()
@@ -769,9 +768,10 @@ async def test_always_on_missing_dependencies_fails_clearly():
 
     # Test 2: Verify the code still has separate paths for legacy vs always-on
     # (Legacy mode still exists in the code - verify the settings check works)
-    from agui_harness.api.routes import start_run
     # The function has separate branches for settings vs not - we can verify by inspection
     import inspect
+
+    from agui_harness.api.routes import start_run
     source = inspect.getsource(start_run)
     assert "always_on_enabled" in source
     assert "settings = getattr(request.app.state.settings" in source
@@ -870,6 +870,7 @@ async def test_recovery_service_no_exc_info_logging():
     """Requirement: Recovery service doesn't use exc_info=True in logging."""
     # Read the recovery module source to verify no exc_info=True
     import inspect
+
     import agui_harness.temporal.recovery
     source = inspect.getsource(agui_harness.temporal.recovery)
 
@@ -882,6 +883,7 @@ async def test_cron_workflow_no_direct_signal_fallback():
     """Requirement 4: CronWorkflow has NO direct-signal fallback. Missing inbox/dispatcher is a safe configuration error."""
     # Read CronWorkflow source to verify the fallback is removed
     import inspect
+
     import agui_harness.temporal.cron
     source = inspect.getsource(agui_harness.temporal.cron.CronWorkflow.run)
 

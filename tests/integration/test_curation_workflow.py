@@ -6,10 +6,11 @@ Covers:
 - Activity retry semantics (direct testing)
 - Full workflow with time skipping
 """
-import pytest
-import uuid
 import asyncio
-from datetime import datetime, timezone, timedelta
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
 from temporalio.client import WorkflowHandle
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
@@ -20,27 +21,31 @@ def test_next_curation_time():
     from agui_harness.memory.curation import next_curation_time
 
     # Before 03:00 UTC returns same day at 03:00
-    now = datetime(2026, 1, 1, 2, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, 2, 30, 0, tzinfo=UTC)
     result = next_curation_time(now)
-    assert result == datetime(2026, 1, 1, 3, 0, 0, tzinfo=timezone.utc)
+    assert result == datetime(2026, 1, 1, 3, 0, 0, tzinfo=UTC)
 
     # At or after 03:00 returns next day
-    now = datetime(2026, 1, 1, 3, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, 3, 0, 0, tzinfo=UTC)
     result = next_curation_time(now)
-    assert result == datetime(2026, 1, 2, 3, 0, 0, tzinfo=timezone.utc)
+    assert result == datetime(2026, 1, 2, 3, 0, 0, tzinfo=UTC)
 
-    now = datetime(2026, 1, 1, 15, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, 15, 30, 0, tzinfo=UTC)
     result = next_curation_time(now)
-    assert result == datetime(2026, 1, 2, 3, 0, 0, tzinfo=timezone.utc)
+    assert result == datetime(2026, 1, 2, 3, 0, 0, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
 async def test_curate_user_memory_activity_failure():
     """curate_user_memory raises ApplicationError on failure for Temporal retry."""
-    from agui_harness.memory.curation import configure_curation_service, curate_user_memory
-    from agui_harness.memory.service import MemoryService
-    from agui_harness.memory.client import FakeSummaryClient
     from temporalio.exceptions import ApplicationError
+
+    from agui_harness.memory.client import FakeSummaryClient
+    from agui_harness.memory.curation import (
+        configure_curation_service,
+        curate_user_memory,
+    )
+    from agui_harness.memory.service import MemoryService
 
     # Create service with failing client
     class FailingClient(FakeSummaryClient):
@@ -70,9 +75,12 @@ async def test_curate_user_memory_activity_failure():
 @pytest.mark.asyncio
 async def test_curate_user_memory_activity_success():
     """curate_user_memory returns CurationResult on success."""
-    from agui_harness.memory.curation import configure_curation_service, curate_user_memory
-    from agui_harness.memory.service import MemoryService
     from agui_harness.memory.client import FakeSummaryClient
+    from agui_harness.memory.curation import (
+        configure_curation_service,
+        curate_user_memory,
+    )
+    from agui_harness.memory.service import MemoryService
 
     client = FakeSummaryClient()
     service = MemoryService(
@@ -107,7 +115,6 @@ def test_memory_curation_workflow_definition():
 async def test_curation_failed_first_then_succeed():
     """Verify service.curate handles failure then success correctly."""
     from agui_harness.memory.service import MemoryService
-    from agui_harness.memory.client import FakeSummaryClient
 
     # Create client that fails first then succeeds
     class FlakyClient:
@@ -161,10 +168,13 @@ async def _wait_for_curation_count(handle, expected_count):
 @pytest.mark.asyncio
 async def test_memory_curation_workflow_time_skipping():
     """MemoryCurationWorkflow runs daily curations with time skipping."""
-    from agui_harness.temporal.curation_workflow import MemoryCurationWorkflow
-    from agui_harness.memory.curation import configure_curation_service, curate_user_memory
-    from agui_harness.memory.service import MemoryService
     from agui_harness.memory.client import FakeSummaryClient
+    from agui_harness.memory.curation import (
+        configure_curation_service,
+        curate_user_memory,
+    )
+    from agui_harness.memory.service import MemoryService
+    from agui_harness.temporal.curation_workflow import MemoryCurationWorkflow
 
     # Set up service with fake client
     client = FakeSummaryClient(summary="Daily curated summary")
@@ -182,41 +192,40 @@ async def test_memory_curation_workflow_time_skipping():
 
     # Create test workflow environment with time skipping
     task_queue = f"test-queue-{uuid.uuid4()}"
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
+    async with await WorkflowEnvironment.start_time_skipping() as env, Worker(
+        env.client,
+        task_queue=task_queue,
+        workflows=[MemoryCurationWorkflow],
+        activities=[curate_user_memory]
+    ):
+        # Start workflow
+        handle: WorkflowHandle = await env.client.start_workflow(
+            MemoryCurationWorkflow.run,
+            "alice",
+            id=f"test-curation-workflow-{uuid.uuid4()}",
             task_queue=task_queue,
-            workflows=[MemoryCurationWorkflow],
-            activities=[curate_user_memory]
-        ):
-            # Start workflow
-            handle: WorkflowHandle = await env.client.start_workflow(
-                MemoryCurationWorkflow.run,
-                "alice",
-                id=f"test-curation-workflow-{uuid.uuid4()}",
-                task_queue=task_queue,
-            )
+        )
 
-            try:
-                # Wait a little for workflow to start
-                await asyncio.sleep(0.1)
+        try:
+            # Wait a little for workflow to start
+            await asyncio.sleep(0.1)
 
-                # Check initial state
-                count = await handle.query(MemoryCurationWorkflow.curation_count)
-                assert count == 0
-                status = await handle.query(MemoryCurationWorkflow.last_curation_status)
-                assert status is None
+            # Check initial state
+            count = await handle.query(MemoryCurationWorkflow.curation_count)
+            assert count == 0
+            status = await handle.query(MemoryCurationWorkflow.last_curation_status)
+            assert status is None
 
-                # Skip time by 2 days (let workflow run twice)
-                await env.sleep(timedelta(days=2))
+            # Skip time by 2 days (let workflow run twice)
+            await env.sleep(timedelta(days=2))
 
-                # Wait for curations to happen
-                count, status = await _wait_for_curation_count(handle, 2)
+            # Wait for curations to happen
+            count, status = await _wait_for_curation_count(handle, 2)
 
-                # Check that curations happened
-                assert count == 2
-                assert status == "done"
+            # Check that curations happened
+            assert count == 2
+            assert status == "done"
 
-            finally:
-                # Cancel the workflow
-                await handle.cancel()
+        finally:
+            # Cancel the workflow
+            await handle.cancel()

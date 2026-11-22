@@ -1,5 +1,14 @@
-from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec, CredentialLease
+from datetime import UTC
+
 from kubernetes import client
+
+from agui_harness.domain import (
+    Capability,
+    CredentialLease,
+    EngineEvent,
+    ExecutionSession,
+    SessionSpec,
+)
 
 
 class FakeKubernetesClient:
@@ -41,7 +50,6 @@ class FakeKubernetesClient:
             if self.fail_pod_delete_code == "404":
                 raise Exception("NotFound: pod not found")
             raise Exception("InternalError: pod deletion failed")
-        return None
 
     def delete_namespaced_secret(self, name, namespace):
         self.deleted_secrets.append((name, namespace))
@@ -49,7 +57,6 @@ class FakeKubernetesClient:
             if self.fail_secret_delete_code == "404":
                 raise Exception("NotFound: secret not found")
             raise Exception("InternalError: secret deletion failed")
-        return None
 
 
 class FakeExecutionBackend:
@@ -124,9 +131,9 @@ class FakeCredentialBroker:
         self._lease_counter = 0
 
     async def issue(self, scope):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
         self._lease_counter += 1
-        return CredentialLease(f"fake-lease-{self._lease_counter}", "http://litellm", "virtual-token", datetime.now(timezone.utc) + timedelta(minutes=15))
+        return CredentialLease(f"fake-lease-{self._lease_counter}", "http://litellm", "virtual-token", datetime.now(UTC) + timedelta(minutes=15))
 
     async def revoke(self, lease):
         self.revoke_calls += 1

@@ -13,15 +13,15 @@ Public API:
 from typing import Any
 
 __all__ = [
-    "MemoryService",
-    "next_curation_time",
-    "curate_user_memory",
-    "configure_curation_service",
-    "get_curation_service",
     "CurationResult",
-    "SummaryClient",
-    "LiteLLMSummaryClient",
     "FakeSummaryClient",
+    "LiteLLMSummaryClient",
+    "MemoryService",
+    "SummaryClient",
+    "configure_curation_service",
+    "curate_user_memory",
+    "get_curation_service",
+    "next_curation_time",
 ]
 
 # Lazy imports (PEP-562)

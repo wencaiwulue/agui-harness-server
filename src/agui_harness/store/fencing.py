@@ -3,12 +3,11 @@
 Uses ContextVar to propagate fencing context through asyncio tasks.
 """
 from __future__ import annotations
-from contextvars import ContextVar
-from typing import Tuple, Optional
 
+from contextvars import ContextVar
 
 # ContextVar for current fencing context: (event_id, workflow_run_id)
-_fencing_context: ContextVar[Tuple[Optional[str], Optional[str]]] = ContextVar(
+_fencing_context: ContextVar[tuple[str | None, str | None]] = ContextVar(
     'fencing_context',
     default=(None, None)
 )
@@ -22,7 +21,7 @@ class FencedExecutionError(Exception):
         self.message = message
 
 
-def set_fencing_context(event_id: Optional[str], workflow_run_id: Optional[str]) -> None:
+def set_fencing_context(event_id: str | None, workflow_run_id: str | None) -> None:
     """Set the current fencing context.
 
     Args:
@@ -32,7 +31,7 @@ def set_fencing_context(event_id: Optional[str], workflow_run_id: Optional[str])
     _fencing_context.set((event_id, workflow_run_id))
 
 
-def get_fencing_context() -> Tuple[Optional[str], Optional[str]]:
+def get_fencing_context() -> tuple[str | None, str | None]:
     """Get the current fencing context.
 
     Returns:

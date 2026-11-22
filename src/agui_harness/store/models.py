@@ -1,5 +1,4 @@
 from __future__ import annotations
-from datetime import datetime
 
 from sqlalchemy import (
     Column,
@@ -7,15 +6,20 @@ from sqlalchemy import (
     Enum,
     Integer,
     String,
-    Text,
     func,
 )
-from sqlalchemy.orm import declarative_base
-from sqlalchemy.dialects.sqlite import JSON as SQLiteJSON
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.types import TypeDecorator, JSON
+from sqlalchemy.dialects.sqlite import JSON as SQLiteJSON
+from sqlalchemy.orm import declarative_base
+from sqlalchemy.types import JSON, TypeDecorator
 
-from agui_harness.domain import Engine, RunKind, RunStatus, InterruptStatus, ExecutionSessionStatus
+from agui_harness.domain import (
+    Engine,
+    ExecutionSessionStatus,
+    InterruptStatus,
+    RunKind,
+    RunStatus,
+)
 
 
 class DialectAgnosticJSON(TypeDecorator):

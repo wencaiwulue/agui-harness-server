@@ -1,12 +1,13 @@
 import asyncio
-import hashlib
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from datetime import datetime, timedelta, timezone
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
-from agui_harness.temporal.workflows import AgentThreadWorkflow
-from agui_harness.temporal.activities import execute_turn
+
 from agui_harness.domain import RunStatus
+from agui_harness.temporal.activities import execute_turn
+from agui_harness.temporal.workflows import AgentThreadWorkflow
 
 
 async def _wait_for_processed(handle, expected_count, expected_status=None):
@@ -27,12 +28,12 @@ def test_next_followup_time_validation():
     """Test validation of next_followup_time function."""
     from agui_harness.temporal.workflows import next_followup_time
 
-    now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
     # Valid case: UTC, future
     result = next_followup_time("2026-01-01T13:00:00Z", now)
     assert result.isoformat() == "2026-01-01T13:00:00+00:00"
-    assert result.tzinfo == timezone.utc
+    assert result.tzinfo == UTC
 
     # Valid case: RFC3339 with +00:00
     result = next_followup_time("2026-01-01T13:00:00+00:00", now)
@@ -64,6 +65,7 @@ def test_next_followup_time_validation():
 async def test_followup_timer_does_not_block_later_events():
     """Test that a scheduled follow-up doesn't block later ordinary events."""
     from types import SimpleNamespace
+
     from agui_harness.temporal.services import configure_services
 
     # Track the sequence of processed events
@@ -79,7 +81,7 @@ async def test_followup_timer_does_not_block_later_events():
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(env.client, task_queue="agui-test", workflows=[AgentThreadWorkflow], activities=[execute_turn]):
             # 1. Submit a follow-up event scheduled for 1 hour in the future
-            future_time = datetime.now(timezone.utc) + timedelta(hours=1)
+            future_time = datetime.now(UTC) + timedelta(hours=1)
             followup_event = {
                 "event_id": "e1",
                 "user_id": "alice",
@@ -125,6 +127,7 @@ async def test_followup_timer_does_not_block_later_events():
 async def test_followup_timer_with_time_advance():
     """Test real Temporal time-skipping: followup doesn't execute before run_at, executes after time advance."""
     from types import SimpleNamespace
+
     from agui_harness.temporal.services import configure_services
 
     # Track the sequence of processed events
@@ -148,7 +151,7 @@ async def test_followup_timer_with_time_advance():
             )
 
             # 2. Submit a follow-up event scheduled for 1 hour in the future
-            future_time = datetime.now(timezone.utc) + timedelta(hours=1)
+            future_time = datetime.now(UTC) + timedelta(hours=1)
             followup_event = {
                 "event_id": "e1",
                 "user_id": "alice",
@@ -204,6 +207,7 @@ async def test_followup_timer_with_time_advance():
 async def test_followup_due_event_processing():
     """Test that followup_due events get processed correctly."""
     from types import SimpleNamespace
+
     from agui_harness.temporal.services import configure_services
 
     # Track the sequence of processed events
@@ -251,8 +255,10 @@ async def test_followup_due_event_processing():
 
 def test_api_create_followup():
     """Test the API endpoint for creating follow-ups."""
-    from unittest.mock import MagicMock, patch, AsyncMock
+    from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
+
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
 
@@ -301,7 +307,7 @@ def test_api_create_followup():
 
     # Mock dispatch_inbox_event
     with patch("agui_harness.api.followups.dispatch_inbox_event", new_callable=AsyncMock) as mock_dispatch_inbox_event:
-        future_time = datetime.now(timezone.utc) + timedelta(hours=1)
+        future_time = datetime.now(UTC) + timedelta(hours=1)
 
         # Valid request
         response = client.post(
@@ -323,8 +329,10 @@ def test_api_create_followup():
 
 def test_api_followup_validation():
     """Test API validation for follow-up creation."""
-    from unittest.mock import MagicMock, patch, AsyncMock
+    from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
+
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
 
@@ -415,7 +423,7 @@ def test_api_followup_validation():
         assert response.status_code == 400
 
         # Past run_at
-        past_time = datetime.now(timezone.utc) - timedelta(hours=1)
+        past_time = datetime.now(UTC) - timedelta(hours=1)
         response = client.post(
             "/v1/threads/t1/followups",
             headers={"X-User-ID": "alice"},
@@ -434,8 +442,10 @@ def test_api_followup_validation():
 
 def test_api_followups_disabled_by_default():
     """Test that followups API is not available when always_on is disabled."""
-    from unittest.mock import MagicMock, AsyncMock
+    from unittest.mock import AsyncMock, MagicMock
+
     from fastapi.testclient import TestClient
+
     from agui_harness.api.app import create_app
     from agui_harness.config import Settings
 
@@ -463,7 +473,7 @@ def test_api_followups_disabled_by_default():
     client = TestClient(app)
 
     # Followups endpoint should not exist
-    future_time = datetime.now(timezone.utc) + timedelta(hours=1)
+    future_time = datetime.now(UTC) + timedelta(hours=1)
     response = client.post(
         "/v1/threads/t1/followups",
         headers={"X-User-ID": "alice"},

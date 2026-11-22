@@ -1,21 +1,22 @@
 import asyncio
+
 import pytest
+from httpx import ASGITransport, AsyncClient
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
-from agui_harness.temporal.workflows import AgentThreadWorkflow
+
+from agui_harness.api.app import create_app
+from agui_harness.config import Settings
+from agui_harness.core.approval_service import ApprovalService
+from agui_harness.core.run_service import RunService
+from agui_harness.domain import Engine, EngineEvent, RunStatus
+from agui_harness.store.inbox import InboxStore
+from agui_harness.store.sqlite import SQLiteStore
 from agui_harness.temporal.activities import execute_turn
 from agui_harness.temporal.services import configure_services
-from agui_harness.domain import RunStatus, Engine, RunKind
-from agui_harness.store.sqlite import SQLiteStore
-from agui_harness.store.inbox import InboxStore
-from agui_harness.testing.fakes import FakeExecutionBackend, FakeCredentialBroker
+from agui_harness.temporal.workflows import AgentThreadWorkflow
+from agui_harness.testing.fakes import FakeCredentialBroker, FakeExecutionBackend
 from agui_harness.workspace.pvc import PvcWorkspaceProvider
-from agui_harness.core.run_service import RunService
-from agui_harness.core.approval_service import ApprovalService
-from agui_harness.config import Settings
-from agui_harness.domain import EngineEvent
-from agui_harness.api.app import create_app
-from httpx import AsyncClient, ASGITransport
 
 
 async def _wait_for_processed(handle, expected_count, expected_status=None):
@@ -162,6 +163,7 @@ async def test_task_12b2_e2e_with_real_store_and_inbox():
 
     # Requirement 2: Verify no workflow_run_id is set yet (no false fencing)
     from sqlalchemy.ext.asyncio import AsyncSession
+
     from agui_harness.store.inbox_models import InboxEventRow
     async with AsyncSession(store.engine) as session:
         row = await session.get(InboxEventRow, inbox_event["event_id"])
@@ -179,33 +181,32 @@ async def test_task_12b2_e2e_with_real_store_and_inbox():
         "payload": inbox_event["payload_json"],
     }
 
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
+    async with await WorkflowEnvironment.start_time_skipping() as env, Worker(
+        env.client,
+        task_queue="agui-test-2",
+        workflows=[AgentThreadWorkflow],
+        activities=[execute_turn],
+    ):
+        # Start workflow
+        workflow_id = "alice:thread-e2e"
+        handle = await env.client.start_workflow(
+            AgentThreadWorkflow.run,
+            temporal_event,
+            id=workflow_id,
             task_queue="agui-test-2",
-            workflows=[AgentThreadWorkflow],
-            activities=[execute_turn],
-        ):
-            # Start workflow
-            workflow_id = f"alice:thread-e2e"
-            handle = await env.client.start_workflow(
-                AgentThreadWorkflow.run,
-                temporal_event,
-                id=workflow_id,
-                task_queue="agui-test-2",
-            )
+        )
 
-            # Wait for terminal state
-            last_status, processed_count = await _wait_for_processed(
-                handle, 1, RunStatus.SUCCEEDED.value
-            )
+        # Wait for terminal state
+        last_status, processed_count = await _wait_for_processed(
+            handle, 1, RunStatus.SUCCEEDED.value
+        )
 
-            # Requirement 4: Verify terminal state
-            assert processed_count == 1
-            assert last_status == RunStatus.SUCCEEDED.value
+        # Requirement 4: Verify terminal state
+        assert processed_count == 1
+        assert last_status == RunStatus.SUCCEEDED.value
 
-            # Cleanup workflow
-            await handle.cancel()
+        # Cleanup workflow
+        await handle.cancel()
 
     # Requirement 3: Verify store.get_run retrieves the persisted run
     persisted_run = await store.get_run("run-e2e")
@@ -264,6 +265,7 @@ async def test_task_12b2_resume_payload_coverage():
 
     # Verify no workflow_run_id set yet (no false fencing - REQUIREMENT)
     from sqlalchemy.ext.asyncio import AsyncSession
+
     from agui_harness.store.inbox_models import InboxEventRow
     async with AsyncSession(store.engine) as session:
         row = await session.get(InboxEventRow, inbox_event["event_id"])
@@ -272,7 +274,6 @@ async def test_task_12b2_resume_payload_coverage():
 
     # Verify the same dispatch_inbox_event works for resume events
     # (Just verify the shape building logic, not actual Temporal dispatch)
-    from agui_harness.temporal.client import dispatch_inbox_event
 
     # The Temporal event shape includes all required fields for resume too
     temporal_event = {
@@ -406,8 +407,9 @@ async def test_task_12b2_http_api_acceptance():
             await _wait_for_processed(handle, 1, RunStatus.SUCCEEDED.value)
 
             # Find inbox event and poll until it's exactly "done"
-            from sqlalchemy.ext.asyncio import AsyncSession
             from sqlalchemy import select
+            from sqlalchemy.ext.asyncio import AsyncSession
+
             from agui_harness.store.inbox_models import InboxEventRow
             inbox_event_id = None
             async with AsyncSession(store.engine) as session:
@@ -598,6 +600,7 @@ async def test_task_12b2_dispatch_failure_leaves_event_pending():
     from sqlalchemy.ext.asyncio import AsyncSession
     async with AsyncSession(store.engine) as session:
         from sqlalchemy import select
+
         from agui_harness.store.inbox_models import InboxEventRow
         result = await session.execute(
             select(InboxEventRow).where(InboxEventRow.source_event_id == "run-dispatch-1")

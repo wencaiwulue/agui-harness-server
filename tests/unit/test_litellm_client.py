@@ -6,10 +6,11 @@ Covers:
 - No leakage of keys/prompts/responses
 - Successful HTTP-level requests with respx
 """
-import os
 import json
-import pytest
+import os
 from unittest.mock import patch
+
+import pytest
 import respx
 
 
@@ -28,8 +29,9 @@ def disable_proxy():
 
 def test_litellm_client_implements_protocol():
     """LiteLLMSummaryClient follows the SummaryClient protocol correctly."""
-    from agui_harness.memory.client import LiteLLMSummaryClient, SummaryClient
     from typing import Protocol
+
+    from agui_harness.memory.client import LiteLLMSummaryClient, SummaryClient
 
     # Verify SummaryClient is a Protocol with expected methods
     assert isinstance(SummaryClient, type(Protocol))

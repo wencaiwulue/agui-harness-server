@@ -19,20 +19,24 @@ import hashlib
 import math
 import re
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Sequence
+from collections.abc import Sequence
+from datetime import UTC, datetime
 
-from sqlalchemy import select, text, func
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
-from agui_harness.store.models import Base
+from agui_harness.memory.curation import CurationResult
 from agui_harness.store.memory_models import (
+    MemoryCurationRow,
     MemoryDocumentRow,
     MemoryEmbeddingRow,
-    MemoryCurationRow,
 )
-from agui_harness.memory.curation import CurationResult
-
+from agui_harness.store.models import Base
 
 # Secret patterns - focused rejection of obvious sensitive content
 SECRET_PATTERNS = [
@@ -406,23 +410,22 @@ class MemoryService:
             source_documents = [(d.id, d.content) for d in docs]
 
         source_ids = [id for id, _ in source_documents]
-        started_at = datetime.now(timezone.utc)
+        started_at = datetime.now(UTC)
 
         if not source_documents:
             # No memories to curate - create a "done" record with empty refs
-            async with self._session_factory() as session:
-                async with session.begin():
-                    session.add(MemoryCurationRow(
-                        id=uuid.uuid4().hex,
-                        user_id=user_id,
-                        model=self.memory_model,
-                        input_refs=[],
-                        output_refs=[],
-                        status="done",
-                        started_at=started_at,
-                        finished_at=datetime.now(timezone.utc),
-                        error_code=None,
-                    ))
+            async with self._session_factory() as session, session.begin():
+                session.add(MemoryCurationRow(
+                    id=uuid.uuid4().hex,
+                    user_id=user_id,
+                    model=self.memory_model,
+                    input_refs=[],
+                    output_refs=[],
+                    status="done",
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    error_code=None,
+                ))
             return CurationResult("done", [], 0)
 
         # Now call model OUTSIDE any transaction
@@ -453,7 +456,7 @@ class MemoryService:
                             output_refs=[],
                             status="failed",
                             started_at=started_at,
-                            finished_at=datetime.now(timezone.utc),
+                            finished_at=datetime.now(UTC),
                             error_code="MEMORY_MODEL_ERROR",
                         ))
             except Exception:
@@ -532,7 +535,7 @@ class MemoryService:
                     output_refs=[curated_doc.id],
                     status="done",
                     started_at=started_at,
-                    finished_at=datetime.now(timezone.utc),
+                    finished_at=datetime.now(UTC),
                     error_code=None,
                 )
                 session.add(curation_row)

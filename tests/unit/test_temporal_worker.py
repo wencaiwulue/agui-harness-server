@@ -11,16 +11,17 @@ Covers:
 - main function service configuration
 """
 import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
 
 
 def test_registered_workflows_returns_exact_set():
     """registered_workflows returns AgentThreadWorkflow, CronWorkflow, MemoryCurationWorkflow only."""
-    from agui_harness.temporal.worker import registered_workflows
-    from agui_harness.temporal.workflows import AgentThreadWorkflow
     from agui_harness.temporal.cron import CronWorkflow
     from agui_harness.temporal.curation_workflow import MemoryCurationWorkflow
+    from agui_harness.temporal.worker import registered_workflows
+    from agui_harness.temporal.workflows import AgentThreadWorkflow
 
     workflows = registered_workflows()
     workflow_set = set(workflows)
@@ -33,9 +34,13 @@ def test_registered_workflows_returns_exact_set():
 
 def test_registered_activities_returns_exact_set():
     """registered_activities returns execute_turn, curate_user_memory, publish_cron_event, and dispatch_cron_event."""
-    from agui_harness.temporal.worker import registered_activities
-    from agui_harness.temporal.activities import execute_turn, publish_cron_event, dispatch_cron_event
     from agui_harness.memory.curation import curate_user_memory
+    from agui_harness.temporal.activities import (
+        dispatch_cron_event,
+        execute_turn,
+        publish_cron_event,
+    )
+    from agui_harness.temporal.worker import registered_activities
 
     activities = registered_activities()
     activity_set = set(activities)
@@ -73,8 +78,8 @@ def test_memory_curation_workflow_id_format():
 @pytest.mark.asyncio
 async def test_ensure_daily_curation_starts_workflow():
     """ensure_daily_curation starts MemoryCurationWorkflow with correct ID and args."""
-    from agui_harness.temporal.worker import ensure_daily_curation
     from agui_harness.temporal.curation_workflow import MemoryCurationWorkflow
+    from agui_harness.temporal.worker import ensure_daily_curation
 
     mock_client = MagicMock()
     mock_client.start_workflow = AsyncMock()
@@ -98,8 +103,9 @@ async def test_ensure_daily_curation_starts_workflow():
 @pytest.mark.asyncio
 async def test_ensure_daily_curation_skips_already_started():
     """ensure_daily_curation catches WorkflowAlreadyStartedError and does nothing."""
-    from agui_harness.temporal.worker import ensure_daily_curation
     from temporalio.exceptions import WorkflowAlreadyStartedError
+
+    from agui_harness.temporal.worker import ensure_daily_curation
 
     mock_client = MagicMock()
     # Create proper exception instance with required args
@@ -115,8 +121,9 @@ async def test_ensure_daily_curation_skips_already_started():
 @pytest.mark.asyncio
 async def test_discover_user_ids_from_threads_only():
     """discover_user_ids finds distinct user_ids from threads table."""
-    from agui_harness.temporal.worker import _discover_user_ids
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from agui_harness.temporal.worker import _discover_user_ids
 
     # Create mock session with thread rows
     mock_session = AsyncMock(spec=AsyncSession)
@@ -146,8 +153,9 @@ async def test_discover_user_ids_from_threads_only():
 @pytest.mark.asyncio
 async def test_discover_user_ids_from_memory_documents_only():
     """discover_user_ids finds distinct user_ids from memory_documents table."""
-    from agui_harness.temporal.worker import _discover_user_ids
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from agui_harness.temporal.worker import _discover_user_ids
 
     # Create mock session
     mock_session = AsyncMock(spec=AsyncSession)
@@ -178,8 +186,9 @@ async def test_discover_user_ids_from_memory_documents_only():
 @pytest.mark.asyncio
 async def test_discover_user_ids_deduplicates_across_sources():
     """discover_user_ids deduplicates users found in both threads and memory_documents."""
-    from agui_harness.temporal.worker import _discover_user_ids
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from agui_harness.temporal.worker import _discover_user_ids
 
     # Create mock session
     mock_session = AsyncMock(spec=AsyncSession)
@@ -211,8 +220,9 @@ async def test_discover_user_ids_deduplicates_across_sources():
 @pytest.mark.asyncio
 async def test_discover_user_ids_handles_database_failure_gracefully():
     """_discover_user_ids logs safely and returns empty list on DB failure."""
-    from agui_harness.temporal.worker import _discover_user_ids
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from agui_harness.temporal.worker import _discover_user_ids
 
     # Create mock session that raises
     mock_session = AsyncMock(spec=AsyncSession)
@@ -227,8 +237,8 @@ async def test_discover_user_ids_handles_database_failure_gracefully():
 @pytest.mark.asyncio
 async def test_main_requires_always_on_enabled():
     """main raises ValueError when always_on_enabled is False."""
-    from agui_harness.temporal.worker import main
     from agui_harness.config import Settings
+    from agui_harness.temporal.worker import main
 
     settings = Settings(always_on_enabled=False)
 
@@ -239,8 +249,8 @@ async def test_main_requires_always_on_enabled():
 @pytest.mark.asyncio
 async def test_main_requires_postgresql_database():
     """main raises ValueError when database_url is not PostgreSQL."""
-    from agui_harness.temporal.worker import main
     from agui_harness.config import Settings
+    from agui_harness.temporal.worker import main
 
     settings = Settings(
         always_on_enabled=True,
@@ -254,8 +264,8 @@ async def test_main_requires_postgresql_database():
 @pytest.mark.asyncio
 async def test_main_validates_settings():
     """main raises clear errors with safe messages (no secrets)."""
-    from agui_harness.temporal.worker import main
     from agui_harness.config import Settings
+    from agui_harness.temporal.worker import main
 
     # SQLite not allowed
     settings = Settings(
@@ -284,8 +294,8 @@ def test_discovery_interval_default():
 @pytest.mark.asyncio
 async def test_main_correctly_wires_memory_service():
     """main constructs MemoryService with configured settings including non-default models."""
-    from agui_harness.temporal.worker import main
     from agui_harness.config import Settings
+    from agui_harness.temporal.worker import main
 
     # Use non-default model names to verify they're passed through
     settings = Settings(
@@ -379,11 +389,11 @@ async def test_main_correctly_wires_memory_service():
 @pytest.mark.asyncio
 async def test_discover_user_ids_with_real_sqlite():
     """_discover_user_ids works with real SQLite rows (no pgvector required)."""
-    from agui_harness.temporal.worker import _discover_user_ids
-    from agui_harness.memory.service import MemoryService
-    from agui_harness.store.models import ThreadRow
-    from agui_harness.store.memory_models import MemoryDocumentRow
     from agui_harness.memory.client import FakeSummaryClient
+    from agui_harness.memory.service import MemoryService
+    from agui_harness.store.memory_models import MemoryDocumentRow
+    from agui_harness.store.models import ThreadRow
+    from agui_harness.temporal.worker import _discover_user_ids
 
     # Create MemoryService which creates all tables including memory_documents
     service = MemoryService(
@@ -397,26 +407,25 @@ async def test_discover_user_ids_with_real_sqlite():
     # Insert test data
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    async with AsyncSession(service.engine) as session:
-        async with session.begin():
-            # Add threads
-            session.add(ThreadRow(
-                id="thread-1", user_id="alice", workspace_id="default",
-                engine="claude_code", model=None
-            ))
-            session.add(ThreadRow(
-                id="thread-2", user_id="bob", workspace_id="default",
-                engine="claude_code", model=None
-            ))
-            # Add memory documents
-            session.add(MemoryDocumentRow(
-                id="mem-1", user_id="bob", thread_id=None, kind="note",
-                title=None, content="test", source_ref=None, version=1, status="active"
-            ))
-            session.add(MemoryDocumentRow(
-                id="mem-2", user_id="charlie", thread_id=None, kind="note",
-                title=None, content="test", source_ref=None, version=1, status="active"
-            ))
+    async with AsyncSession(service.engine) as session, session.begin():
+        # Add threads
+        session.add(ThreadRow(
+            id="thread-1", user_id="alice", workspace_id="default",
+            engine="claude_code", model=None
+        ))
+        session.add(ThreadRow(
+            id="thread-2", user_id="bob", workspace_id="default",
+            engine="claude_code", model=None
+        ))
+        # Add memory documents
+        session.add(MemoryDocumentRow(
+            id="mem-1", user_id="bob", thread_id=None, kind="note",
+            title=None, content="test", source_ref=None, version=1, status="active"
+        ))
+        session.add(MemoryDocumentRow(
+            id="mem-2", user_id="charlie", thread_id=None, kind="note",
+            title=None, content="test", source_ref=None, version=1, status="active"
+        ))
 
     # Test discovery
     async with AsyncSession(service.engine) as session:

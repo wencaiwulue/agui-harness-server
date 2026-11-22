@@ -8,20 +8,20 @@ These tests verify:
 5. Secrets are used instead of plaintext credentials
 """
 
-import yaml
-import pytest
 from pathlib import Path
 
+import pytest
+import yaml
 
 DEPLOY_DIR = Path(__file__).parent.parent.parent / "deploy"
 
 
 def test_worker_registers_all_workflows() -> None:
     """Verify worker.py exports the expected registered_workflows."""
-    from agui_harness.temporal.worker import registered_workflows
-    from agui_harness.temporal.workflows import AgentThreadWorkflow
     from agui_harness.temporal.cron import CronWorkflow
     from agui_harness.temporal.curation_workflow import MemoryCurationWorkflow
+    from agui_harness.temporal.worker import registered_workflows
+    from agui_harness.temporal.workflows import AgentThreadWorkflow
 
     workflows = registered_workflows()
     workflow_classes = {w for w in workflows}

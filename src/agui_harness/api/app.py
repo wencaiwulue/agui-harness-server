@@ -1,8 +1,10 @@
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
 from agui_harness.errors import HarnessError
 
 
@@ -20,11 +22,10 @@ async def lifespan(app: FastAPI):
 
     # Connect Temporal client if always-on enabled and not already injected
     owned_temporal_client = None
-    if app.state.settings.always_on_enabled:
-        if not hasattr(app.state, 'temporal_client') or app.state.temporal_client is None:
-            from agui_harness.temporal.client import connect_client
-            owned_temporal_client = await connect_client(app.state.settings)
-            app.state.temporal_client = owned_temporal_client
+    if app.state.settings.always_on_enabled and (not hasattr(app.state, 'temporal_client') or app.state.temporal_client is None):
+        from agui_harness.temporal.client import connect_client
+        owned_temporal_client = await connect_client(app.state.settings)
+        app.state.temporal_client = owned_temporal_client
 
     yield
 

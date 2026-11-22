@@ -2,12 +2,13 @@
 Test CNPG selector in HA smoke script uses correct labels.
 Regression test for: cnpg.io/role=primary -> cnpg.io/instanceRole=primary
 """
+import os
 import subprocess
-from unittest import mock
 
 # Import the script module
 import sys
-import os
+from unittest import mock
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'scripts'))
 import ha_smoke
 

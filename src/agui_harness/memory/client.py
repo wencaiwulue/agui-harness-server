@@ -5,7 +5,9 @@ Provides:
 - LiteLLMSummaryClient: Production implementation
 - FakeSummaryClient: Testing implementation
 """
-from typing import Protocol, Sequence
+from collections.abc import Sequence
+from typing import Protocol
+
 import httpx
 
 

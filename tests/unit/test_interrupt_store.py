@@ -1,11 +1,13 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from datetime import datetime, timedelta, timezone
+
 from agui_harness.domain import (
+    CredentialLease,
     Engine,
+    ExecutionSessionStatus,
     InterruptStatus,
     RunKind,
-    CredentialLease,
-    ExecutionSessionStatus,
 )
 from agui_harness.errors import HarnessError
 from agui_harness.store.sqlite import SQLiteStore
@@ -49,7 +51,7 @@ async def test_expire_open_interrupts(store):
     # Create one that's not expired
     await store.create_interrupt("i2", "t1", "r1", "tc2", "engine-2", {}, 3600)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expired = await store.expire_open_interrupts(now)
     assert len(expired) == 1
     assert expired[0].id == "i1"
@@ -87,7 +89,7 @@ async def test_active_execution_sessions_returns_active_rows(store):
         provider_ref="ref-1",
         endpoint="https://api.example.com",
         token="secret-token-123",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
 
     # Create an active (uncleaned) session
@@ -130,7 +132,7 @@ async def test_active_execution_sessions_excludes_cleaned_rows(store):
         provider_ref="ref-1",
         endpoint="https://api.example.com",
         token="secret-token-123",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
 
     # Create and immediately clean up a session
@@ -161,7 +163,7 @@ async def test_active_execution_sessions_no_dummy_secrets(store):
         provider_ref="ref-1",
         endpoint="https://api.example.com",
         token="secret-token-123",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
 
     await store.create_execution_session(
@@ -238,7 +240,7 @@ async def test_complete_execution_session_accepts_final_status(store):
         provider_ref="ref-1",
         endpoint="https://api.example.com",
         token="secret-token-123",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
 
     await store.create_execution_session(
@@ -274,7 +276,7 @@ async def test_active_execution_sessions_only_starting_or_active(store):
         provider_ref="ref-1",
         endpoint="https://api.example.com",
         token="secret-token-123",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
 
     # Create a session (defaults to ACTIVE)

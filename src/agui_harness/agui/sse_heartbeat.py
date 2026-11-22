@@ -1,7 +1,8 @@
 from __future__ import annotations
+
 import asyncio
+from collections.abc import AsyncGenerator
 from contextlib import suppress
-from typing import AsyncGenerator
 
 
 async def with_sse_heartbeat(
@@ -17,7 +18,7 @@ async def with_sse_heartbeat(
                 pending = asyncio.create_task(anext(source_iter))
             try:
                 event = await asyncio.wait_for(asyncio.shield(pending), timeout=interval)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 yield b": heartbeat\n\n"
                 continue
             except StopAsyncIteration:

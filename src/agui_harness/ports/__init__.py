@@ -1,4 +1,4 @@
-from .workspace import Workspace, WorkspaceProvider
 from .store import StateStore
+from .workspace import Workspace, WorkspaceProvider
 
-__all__ = ["Workspace", "WorkspaceProvider", "StateStore"]
+__all__ = ["StateStore", "Workspace", "WorkspaceProvider"]

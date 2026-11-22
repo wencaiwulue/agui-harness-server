@@ -1,11 +1,16 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
 from temporalio import workflow
 from temporalio.client import Client
 from temporalio.exceptions import WorkflowAlreadyStartedError
+
+from agui_harness.temporal.activities import dispatch_cron_event, publish_cron_event
+from agui_harness.temporal.client import thread_workflow_id
+from agui_harness.temporal.requests import (
+    generate_server_request_hash,
+    normalize_to_run_agent_input,
+)
 from agui_harness.temporal.workflows import AgentThreadWorkflow
-from agui_harness.temporal.client import thread_workflow_id, start_or_signal
-from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
-from agui_harness.temporal.activities import publish_cron_event, dispatch_cron_event
 
 with workflow.unsafe.imports_passed_through():
     from croniter import croniter
@@ -42,7 +47,7 @@ def next_cron_time(expression: str, now: datetime, user_id: str, thread_id: str)
     # Calculate next time (croniter returns datetime in same timezone as now)
     next_time = croniter(expression, now).get_next(datetime)
     if next_time.tzinfo is None:
-        next_time = next_time.replace(tzinfo=timezone.utc)
+        next_time = next_time.replace(tzinfo=UTC)
 
     # Generate deterministic event ID
     event_id = f"cron:{user_id}:{thread_id}:{next_time.isoformat().replace('+00:00', 'Z')}"

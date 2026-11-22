@@ -24,9 +24,10 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 
@@ -86,8 +87,8 @@ class ScenarioResult:
     name: str
     passed: bool
     duration_seconds: float
-    error_message: Optional[str] = None
-    details: Dict[str, Any] = field(default_factory=dict)
+    error_message: str | None = None
+    details: dict[str, Any] = field(default_factory=dict)
     skipped: bool = False
 
 
@@ -96,15 +97,15 @@ class HASmokeResult:
     """Overall HA smoke test result."""
 
     start_time: datetime
-    end_time: Optional[datetime] = None
-    scenarios: List[ScenarioResult] = field(default_factory=list)
+    end_time: datetime | None = None
+    scenarios: list[ScenarioResult] = field(default_factory=list)
 
     @property
     def all_passed(self) -> bool:
         """Check if all scenarios passed."""
         return all(s.passed or s.skipped for s in self.scenarios)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dict for JSON output."""
         return {
             "status": "ok" if self.all_passed else "failed",
@@ -134,7 +135,7 @@ class HASmokeResult:
 
 
 # Kubernetes helpers
-def kubectl(args: List[str], namespace: Optional[str] = None) -> subprocess.CompletedProcess:
+def kubectl(args: list[str], namespace: str | None = None) -> subprocess.CompletedProcess:
     """
     Run kubectl command safely without shell=True.
 
@@ -155,13 +156,14 @@ def kubectl(args: List[str], namespace: Optional[str] = None) -> subprocess.Comp
         capture_output=True,
         text=True,
         shell=False,
+        check=False,
     )
 
 
 def get_pods_by_label(
     label: str,
     namespace: str,
-) -> List[str]:
+) -> list[str]:
     """Get pod names by label selector."""
     result = kubectl(
         ["get", "pods", "-l", label, "-o", "jsonpath={.items[*].metadata.name}"],
@@ -175,7 +177,7 @@ def get_pods_by_label(
 
 
 def delete_pods(
-    pod_names: List[str],
+    pod_names: list[str],
     namespace: str,
     wait: bool = False,
     force: bool = False,
@@ -200,7 +202,7 @@ def delete_pods(
 
 
 async def wait_for_pods_deleted(
-    pod_names: List[str],
+    pod_names: list[str],
     namespace: str,
     timeout_seconds: int = 60,
 ) -> bool:
@@ -330,9 +332,9 @@ def get_cnpg_ready_count(
 async def stream_sse_post(
     client: httpx.AsyncClient,
     url: str,
-    headers: Dict[str, str],
-    json_data: Dict[str, Any],
-) -> AsyncGenerator[Dict[str, Any], None]:
+    headers: dict[str, str],
+    json_data: dict[str, Any],
+) -> AsyncGenerator[dict[str, Any], None]:
     """Stream SSE events from server via POST."""
     async with client.stream("POST", url, headers=headers, json=json_data, timeout=120.0) as response:
         response.raise_for_status()
@@ -353,8 +355,8 @@ async def stream_sse_post(
 async def stream_sse_get(
     client: httpx.AsyncClient,
     url: str,
-    headers: Dict[str, str],
-) -> AsyncGenerator[Dict[str, Any], None]:
+    headers: dict[str, str],
+) -> AsyncGenerator[dict[str, Any], None]:
     """Stream SSE events from server via GET (for replay)."""
     async with client.stream("GET", url, headers=headers, timeout=120.0) as response:
         response.raise_for_status()
@@ -372,7 +374,7 @@ async def stream_sse_get(
                 continue
 
 
-def validate_response(response: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def validate_response(response: dict[str, Any]) -> tuple[bool, str | None]:
     """
     Validate response has expected structure, without logging secrets.
 
@@ -391,14 +393,14 @@ async def wait_for_terminal_state(
     user_id: str,
     thread_id: str,
     timeout_seconds: int,
-) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
+) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Poll event stream until we see a terminal state or timeout."""
     deadline = time.time() + timeout_seconds
-    last_error: Optional[str] = None
+    last_error: str | None = None
 
     while time.time() < deadline:
         try:
-            events: List[Dict[str, Any]] = []
+            events: list[dict[str, Any]] = []
             url = f"{base_url}/v1/threads/{thread_id}/events/stream"
             headers = {"X-User-ID": user_id}
 
@@ -452,8 +454,8 @@ async def scenario_timer_recovery(
     start_time = time.time()
     passed = False
     skipped = False
-    error_message: Optional[str] = None
-    details: Dict[str, Any] = {
+    error_message: str | None = None
+    details: dict[str, Any] = {
         "recovery_timeout_seconds": config.recovery_timeout,
         "dry_run": config.dry_run,
     }
@@ -499,7 +501,7 @@ async def scenario_timer_recovery(
                         "forwardedProps": {"engine": "claude_code", "workspace": "default"},
                     }
 
-                    initial_events: List[Dict[str, Any]] = []
+                    initial_events: list[dict[str, Any]] = []
                     initial_run_finished = False
                     try:
                         async for event in stream_sse_post(
@@ -533,7 +535,7 @@ async def scenario_timer_recovery(
                         logger.info("Initial run completed successfully")
 
                         # Step 2: Schedule followup for 15 seconds in the future
-                        followup_run_at = datetime.now(timezone.utc) + timedelta(seconds=15)
+                        followup_run_at = datetime.now(UTC) + timedelta(seconds=15)
                         followup_run_at_str = followup_run_at.isoformat().replace("+00:00", "Z")
                         logger.info("Scheduling followup at: %s", followup_run_at_str)
 
@@ -575,9 +577,9 @@ async def scenario_timer_recovery(
                                 logger.info("Polling for followup completion (timeout: %ds)", config.recovery_timeout)
 
                                 # Track DISTINCT non-initial run_ids with RUN_STARTED
-                                followup_run_started_run_ids: Set[str] = set()
-                                followup_terminal_event: Optional[Dict[str, Any]] = None
-                                final_events: List[Dict[str, Any]] = []
+                                followup_run_started_run_ids: set[str] = set()
+                                followup_terminal_event: dict[str, Any] | None = None
+                                final_events: list[dict[str, Any]] = []
                                 poll_deadline = time.time() + config.recovery_timeout
 
                                 while time.time() < poll_deadline and followup_terminal_event is None:
@@ -598,13 +600,12 @@ async def scenario_timer_recovery(
                                                     logger.info("Observed RUN_STARTED for followup (run_id: %s, distinct so far: %d)",
                                                               event_run_id, len(followup_run_started_run_ids))
 
-                                                if event_type in ("RUN_FINISHED", "RUN_ERROR") and event_run_id:
+                                                if event_type in ("RUN_FINISHED", "RUN_ERROR") and event_run_id and (event_run_id in followup_run_started_run_ids or event_run_id != initial_run_id):
                                                     # Verify this is from one of the follow-up run_ids
-                                                    if event_run_id in followup_run_started_run_ids or event_run_id != initial_run_id:
-                                                        followup_terminal_event = event
-                                                        logger.info("Observed %s for followup (run_id: %s)",
-                                                                  event_type, event_run_id)
-                                                        break
+                                                    followup_terminal_event = event
+                                                    logger.info("Observed %s for followup (run_id: %s)",
+                                                              event_type, event_run_id)
+                                                    break
                                     except TimeoutError:
                                         # Stream timed out, but overall deadline still active
                                         if time.time() < poll_deadline:
@@ -701,8 +702,8 @@ async def scenario_active_worker_loss(
     start_time = time.time()
     passed = False
     skipped = False
-    error_message: Optional[str] = None
-    details: Dict[str, Any] = {
+    error_message: str | None = None
+    details: dict[str, Any] = {
         "recovery_timeout_seconds": config.recovery_timeout,
         "dry_run": config.dry_run,
     }
@@ -749,10 +750,10 @@ async def scenario_active_worker_loss(
                         "forwardedProps": {"engine": "claude_code", "workspace": "default"},
                     }
 
-                    events: List[Dict[str, Any]] = []
+                    events: list[dict[str, Any]] = []
                     run_started = False
                     pods_deleted = False
-                    terminal_event: Optional[Dict[str, Any]] = None
+                    terminal_event: dict[str, Any] | None = None
                     run_started_count = 0
 
                     # We'll stream for up to the recovery timeout with proper async timeout
@@ -793,7 +794,7 @@ async def scenario_active_worker_loss(
 
                     except TimeoutError:
                         logger.warning("Stream timed out while waiting for terminal event")
-                    except httpx.HTTPError as e:
+                    except httpx.HTTPError:
                         # If the stream disconnects after we delete pods, that's expected
                         # We'll need to poll for the terminal state
                         if not pods_deleted:
@@ -890,8 +891,8 @@ async def scenario_cnpg_failover(
     start_time = time.time()
     passed = False
     skipped = False
-    error_message: Optional[str] = None
-    details: Dict[str, Any] = {
+    error_message: str | None = None
+    details: dict[str, Any] = {
         "recovery_timeout_seconds": config.recovery_timeout,
         "dry_run": config.dry_run,
     }
@@ -936,7 +937,7 @@ async def scenario_cnpg_failover(
                     "forwardedProps": {"engine": "claude_code", "workspace": "default"},
                 }
 
-                initial_events: List[Dict[str, Any]] = []
+                initial_events: list[dict[str, Any]] = []
                 initial_run_finished = False
                 try:
                     async with asyncio.timeout(120):
@@ -993,7 +994,7 @@ async def scenario_cnpg_failover(
 
                             # Step 4: Verify committed events are still replayable (RPO=0)
                             logger.info("Replaying events to verify RPO=0")
-                            replay_events: List[Dict[str, Any]] = []
+                            replay_events: list[dict[str, Any]] = []
                             replay_finished = False
                             retry_count = 0
                             max_retries = 2
@@ -1138,7 +1139,7 @@ async def main_async() -> int:
     logger.info("Dry Run: %s", config.dry_run)
     logger.info("=" * 60)
 
-    result = HASmokeResult(start_time=datetime.now(timezone.utc))
+    result = HASmokeResult(start_time=datetime.now(UTC))
 
     # Run scenarios
     scenarios_to_run = args.scenario or ["timer", "loss", "cnpg"]
@@ -1158,7 +1159,7 @@ async def main_async() -> int:
         if "cnpg" in scenarios_to_run:
             await scenario_cnpg_failover(config, result)
 
-    result.end_time = datetime.now(timezone.utc)
+    result.end_time = datetime.now(UTC)
 
     # Print JSON output
     logger.info("")
@@ -1176,8 +1177,8 @@ async def static_tests(result: HASmokeResult) -> None:
     # Test 1: Verify domain model imports correctly and has EXECUTION_UNKNOWN
     start = time.time()
     passed = False
-    error_msg: Optional[str] = None
-    details: Dict[str, Any] = {}
+    error_msg: str | None = None
+    details: dict[str, Any] = {}
 
     try:
         from agui_harness.domain import RunStatus
@@ -1244,7 +1245,7 @@ async def static_tests(result: HASmokeResult) -> None:
     start = time.time()
     passed = True
     error_msg = None
-    details: Dict[str, Any] = {"checks": ["no_shell_true"]}
+    details: dict[str, Any] = {"checks": ["no_shell_true"]}
 
     try:
         # Verify all subprocess.run calls use shell=False explicitly

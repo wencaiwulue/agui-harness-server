@@ -1,29 +1,32 @@
 from __future__ import annotations
+
 import asyncio
-from typing import Any, AsyncIterator
-from agui_harness.domain import (
-    Run,
-    Thread,
-    RunStatus,
-    RunKind,
-    Engine,
-    StartRunCommand,
-    CredentialLease,
-    SessionSpec,
-    EngineEvent,
-    StoredEvent,
-    ExecutionSession,
-    ApprovalDecision,
-    InterruptStatus,
-)
-from agui_harness.ports.store import StateStore
-from agui_harness.ports.execution import ExecutionBackend
-from agui_harness.ports.credentials import CredentialBroker
-from agui_harness.ports.workspace import WorkspaceProvider
-from agui_harness.errors import HarnessError
+from collections.abc import AsyncIterator
+from typing import Any
+
 from agui_harness.agui.events import AguiMapper
 from agui_harness.agui.sse import EventStreamer
 from agui_harness.config import Settings
+from agui_harness.domain import (
+    ApprovalDecision,
+    CredentialLease,
+    Engine,
+    EngineEvent,
+    ExecutionSession,
+    ExecutionSessionStatus,
+    Run,
+    RunKind,
+    RunStatus,
+    SessionSpec,
+    StartRunCommand,
+    StoredEvent,
+    Thread,
+)
+from agui_harness.errors import HarnessError
+from agui_harness.ports.credentials import CredentialBroker
+from agui_harness.ports.execution import ExecutionBackend
+from agui_harness.ports.store import StateStore
+from agui_harness.ports.workspace import WorkspaceProvider
 
 
 class RunService:

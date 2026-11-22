@@ -1,12 +1,17 @@
 """Follow-up timer endpoint with durable inbox persistence."""
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Request
+
 from agui_harness.api.auth import current_user
-from agui_harness.temporal.client import dispatch_inbox_event, start_or_signal
-from agui_harness.temporal.workflows import next_followup_time, AgentThreadWorkflow
-from agui_harness.temporal.requests import normalize_to_run_agent_input, generate_server_request_hash
 from agui_harness.errors import HarnessError
+from agui_harness.temporal.client import dispatch_inbox_event
+from agui_harness.temporal.requests import (
+    generate_server_request_hash,
+    normalize_to_run_agent_input,
+)
+from agui_harness.temporal.workflows import AgentThreadWorkflow, next_followup_time
 
 router = APIRouter()
 
@@ -35,7 +40,7 @@ async def create_followup(thread_id: str, body: dict, request: Request):
 
     # Validate the schedule
     try:
-        next_followup_time(run_at, datetime.now(timezone.utc))
+        next_followup_time(run_at, datetime.now(UTC))
     except ValueError as e:
         raise HarnessError("INVALID_SCHEDULE", str(e), 400)
 

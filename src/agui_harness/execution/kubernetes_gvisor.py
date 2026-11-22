@@ -1,13 +1,17 @@
 """Kubernetes gVisor ExecutionBackend."""
 from __future__ import annotations
+
 import asyncio
 import json
 import logging
 import re
 import secrets
-from typing import AsyncIterator, Any
-from kubernetes import client
+from collections.abc import AsyncIterator
+from typing import Any
+
 import httpx
+from kubernetes import client
+
 from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec
 
 logger = logging.getLogger(__name__)
@@ -217,24 +221,23 @@ class KubernetesGVisorBackend:
         received_approval_request = False
 
         try:
-            async with httpx.AsyncClient(timeout=None, trust_env=False) as client_http:
-                async with client_http.stream(
-                    "POST",
-                    url,
-                    json=json_payload,
-                    headers={"Authorization": f"Bearer {runner_token}"}
-                ) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if line:
-                            data = json.loads(line)
-                            event = EngineEvent(data["kind"], data.get("payload", {}))
-                            yield event
-                            # Only set marker when actual approval_requested is received
-                            if event.kind == "approval_requested":
-                                received_approval_request = True
+            async with httpx.AsyncClient(timeout=None, trust_env=False) as client_http, client_http.stream(
+                "POST",
+                url,
+                json=json_payload,
+                headers={"Authorization": f"Bearer {runner_token}"}
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if line:
+                        data = json.loads(line)
+                        event = EngineEvent(data["kind"], data.get("payload", {}))
+                        yield event
+                        # Only set marker when actual approval_requested is received
+                        if event.kind == "approval_requested":
+                            received_approval_request = True
                                 return
-        except (httpx.HTTPError, json.JSONDecodeError) as e:
+        except (httpx.HTTPError, json.JSONDecodeError):
             code = "EXECUTION_UNKNOWN" if received_approval_request else "EXECUTION_LOST"
             message = "Execution state is unknown" if received_approval_request else "Runner execution was lost"
             yield EngineEvent("error", {"code": code, "message": message})
