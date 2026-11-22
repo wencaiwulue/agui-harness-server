@@ -189,18 +189,21 @@ class RunService:
                 thread.model,
                 lease,
             )
-        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError, HarnessError) as error:
             if session is not None:
-                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError, HarnessError):
                     await self.execution.close(session)
             if lease is not None:
                 try:
                     await self.credentials.revoke(lease)
-                except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+                except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError, HarnessError):
                     pass
                 else:
                     await self.store.revoke_lease(lease.provider_ref)
-            code, message = "INTERNAL_ERROR", "An internal error occurred"
+            if isinstance(error, HarnessError):
+                code, message = error.code, error.message
+            else:
+                code, message = "INTERNAL_ERROR", "An internal error occurred"
             await self.store.set_run_status(run.id, RunStatus.FAILED, code)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": code, "message": message})
             return

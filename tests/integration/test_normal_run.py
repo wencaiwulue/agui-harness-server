@@ -179,6 +179,29 @@ async def test_provisioning_exception_records_error_and_revokes_lease(
 
 
 @pytest.mark.asyncio
+async def test_provisioning_harness_error_preserves_safe_code_and_message(
+    run_service, fake_credentials, store
+):
+    from agui_harness.errors import HarnessError
+    from tests.factories import normal_request
+
+    async def fail_issue(scope):
+        raise HarnessError("CREDENTIALS_UNAVAILABLE", "No credentials available", 500)
+
+    fake_credentials.issue = fail_issue
+    run = await run_service.start_prompt("alice", normal_request(), "h1")
+    await asyncio.sleep(0.1)
+
+    failed = await store.get_run(run.id)
+    assert failed.status == RunStatus.FAILED
+    assert failed.error_code == "CREDENTIALS_UNAVAILABLE"
+    events = await store.list_events(run.thread_id, run_id=run.id)
+    error = next(event for event in events if event.type == "RUN_ERROR")
+    assert error.payload["code"] == "CREDENTIALS_UNAVAILABLE"
+    assert error.payload["message"] == "No credentials available"
+
+
+@pytest.mark.asyncio
 async def test_missing_terminal_engine_event_is_not_a_success(run_service, fake_execution, store):
     from tests.factories import normal_request
 
