@@ -84,8 +84,8 @@ async def create_followup(thread_id: str, body: dict, request: Request):
         except HarnessError:
             # TEMPORAL_UNAVAILABLE - re-raise it (event is safely persisted)
             raise
-        except Exception:
-            # Other errors - convert to TEMPORAL_UNAVAILABLE
+        except Exception:  # noqa: BLE001
+            # Other errors - convert to TEMPORAL_UNAVAILABLE (safe error, no secrets exposed)
             raise HarnessError(
                 "TEMPORAL_UNAVAILABLE",
                 "event accepted but processing temporarily unavailable",

@@ -801,14 +801,14 @@ async def test_cancel_endpoint_returns_202_in_always_on_mode():
 
     # Mock Temporal client
     from unittest.mock import MagicMock
-    MagicMock()
+    _mock_client = MagicMock()
 
     # Mock dependencies
     execution = FakeExecutionBackend([])
     credentials = FakeCredentialBroker()
     workspace_provider = PvcWorkspaceProvider(pvc_prefix="ah-test", named={})
     runs = RunService(store, execution, credentials, workspace_provider, settings)
-    ApprovalService(store, runs, execution, credentials)
+    _approvals = ApprovalService(store, runs, execution, credentials)
 
     # Directly test cancel event creation logic
     cancel_raw = {"threadId": "t1", "runId": "r1"}

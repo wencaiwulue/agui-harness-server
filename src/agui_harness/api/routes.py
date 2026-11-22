@@ -143,7 +143,7 @@ async def start_run(body: RunAgentInput, request: Request):
                             existing_event = row
                     if existing_event and existing_event.request_hash != request_hash:
                         raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists with different request", 409)
-                except Exception:
+                except Exception:  # noqa: BLE001,S110
                     pass
 
         # If already terminal, just replay without creating inbox
@@ -190,7 +190,7 @@ async def start_run(body: RunAgentInput, request: Request):
             )
         except HarnessError:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001
             raise HarnessError(
                 "TEMPORAL_UNAVAILABLE",
                 "Event accepted but processing temporarily unavailable",

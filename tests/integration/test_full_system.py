@@ -165,7 +165,7 @@ def test_partial_resume_does_not_start_execution(client, fake_execution):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
-    starts_before = fake_execution.start_calls
+    _starts_before = fake_execution.start_calls
 
     # Try partial resume using the provided helper (empty resume list)
     resume_payload = partial_resume()
@@ -179,7 +179,7 @@ def test_partial_resume_does_not_start_execution(client, fake_execution):
     )
 
     # The key is: no new execution should have started
-    assert fake_execution.start_calls == starts_before
+    assert fake_execution.start_calls == _starts_before
 
 
 def test_alternate_backend_uses_identical_public_contract(alternate_client, alternate_execution, store):
@@ -222,6 +222,8 @@ def test_allow_decision_resumes_and_completes(client, fake_execution, store):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
+    # Track start calls before resume
+    _starts_before = fake_execution.start_calls
 
     # Resume with ALLOW decision through public API
     resume_payload = {
@@ -314,6 +316,11 @@ def test_cancel_endpoint_stops_execution(client, fake_execution, store):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
+    # Track close calls before cancel
+    _close_calls_before = fake_execution.close_calls
+
+    # Track close calls before cancel
+    _close_calls_before = fake_execution.close_calls
 
     # Cancel through the public API endpoint
     cancel_response = client.post(
@@ -350,8 +357,7 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
     # Manually expire Alice's interrupt (simulate timeout)
-    import asyncio
-    asyncio.get_event_loop().run_until_complete(
+    _expired = asyncio.get_event_loop().run_until_complete(
         approval_service.expire_due(datetime.now(UTC) + timedelta(hours=1))
     )
 
@@ -372,7 +378,7 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
 
     # This should fail - can't resume expired interrupt
     # The API will return 200 OK but the event stream will have an error
-    client.post(
+    _response2 = client.post(
         "/v1/agui/runs",
         headers={"X-User-ID": "alice"},
         json=resume_payload

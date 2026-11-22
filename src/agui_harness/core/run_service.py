@@ -186,16 +186,16 @@ class RunService:
                 thread.model,
                 lease,
             )
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             if session is not None:
                 try:
                     await self.execution.close(session)
-                except Exception:
+                except Exception:  # noqa: BLE001,S110
                     pass
             if lease is not None:
                 try:
                     await self.credentials.revoke(lease)
-                except Exception:
+                except Exception:  # noqa: BLE001,S110
                     pass
                 else:
                     await self.store.revoke_lease(lease.provider_ref)
@@ -299,7 +299,7 @@ class RunService:
             if not current_run or current_run.status != RunStatus.CANCELLED:
                 await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
                 await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except Exception:
+        except Exception:  # noqa: BLE001
             # Check if already cancelled before setting FAILED
             current_run = await self.store.get_run(run.id)
             if not current_run or current_run.status != RunStatus.CANCELLED:
@@ -354,15 +354,15 @@ class RunService:
             for session in active_sessions:
                 try:
                     await self.execution.close(session)
-                except Exception:
+                except Exception:  # noqa: BLE001,S110
                     pass
                 try:
                     await self.store.complete_execution_session(
                         session.id, ExecutionSessionStatus.FAILED
                     )
-                except Exception:
+                except Exception:  # noqa: BLE001,S110
                     pass
-        except Exception:
+        except Exception:  # noqa: BLE001,S110
             pass
 
         try:
@@ -372,13 +372,13 @@ class RunService:
             for lease in active_leases:
                 try:
                     await self.credentials.revoke(lease)
-                except Exception:
+                except Exception:  # noqa: BLE001,S110
                     pass
                 try:
                     await self.store.revoke_lease(lease.provider_ref)
-                except Exception:
+                except Exception:  # noqa: BLE001,S110
                     pass
-        except Exception:
+        except Exception:  # noqa: BLE001,S110
             pass
 
         # Mark the run as failed with EXECUTION_UNKNOWN
@@ -448,7 +448,7 @@ class RunService:
         except HarnessError as error:
             await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except Exception:
+        except Exception:  # noqa: BLE001
             await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR", preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:

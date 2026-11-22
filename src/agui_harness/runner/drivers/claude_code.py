@@ -166,7 +166,7 @@ class ClaudeCodeDriver(BaseDriver):
                 elif isinstance(msg, ResultMessage):
                     await self._convert_result_message(msg)
 
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             await self.queue.put(EngineEvent("error", {
                 "code": "ENGINE_ERROR",
                 "message": f"Claude Code stream failed ({type(error).__name__})",

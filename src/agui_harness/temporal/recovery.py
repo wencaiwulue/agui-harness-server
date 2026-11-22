@@ -90,7 +90,7 @@ class InboxRecoveryService:
         while self._stop_event and not self._stop_event.is_set():
             try:
                 await self._recover_one_pass()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 # Log safely without exposing sensitive details or stack traces
                 logger.warning(
                     "Recovery pass failed: %s",
@@ -138,7 +138,7 @@ class InboxRecoveryService:
                     e.code
                 )
                 fail_count += 1
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 # Retryable errors - log but keep going for other events
                 logger.warning(
                     "Failed to recover event %s (will retry later): %s",

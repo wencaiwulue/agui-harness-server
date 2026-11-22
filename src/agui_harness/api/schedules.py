@@ -94,7 +94,7 @@ async def create_schedule(body: dict, request: Request):
             thread_id,
             request.app.state.settings.temporal_task_queue
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Don't leak internal errors
         raise HarnessError("TEMPORAL_UNAVAILABLE", "scheduling temporarily unavailable", 503)
 
@@ -123,7 +123,7 @@ async def create_schedule(body: dict, request: Request):
     except WorkflowAlreadyStartedError:
         # This shouldn't happen with cryptographically random IDs, but handle it
         raise HarnessError("TEMPORAL_UNAVAILABLE", "scheduling temporarily unavailable", 503)
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Don't leak internal errors
         raise HarnessError("TEMPORAL_UNAVAILABLE", "scheduling temporarily unavailable", 503)
 
@@ -156,7 +156,7 @@ async def delete_schedule(schedule_id: str, request: Request):
             cron_workflow_id(schedule_id)
         )
         await handle.cancel()
-    except Exception:
+    except Exception:  # noqa: BLE001,S110
         # Don't leak internal errors, including if workflow not found
         pass
 

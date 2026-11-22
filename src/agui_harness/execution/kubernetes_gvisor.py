@@ -280,22 +280,22 @@ class KubernetesGVisorBackend:
                 runner_token=runner_token,
                 spec=spec
             )
-        except Exception:
+        except Exception:  # noqa: BLE001
             # Clean up anything that was created
             try:
                 if pod_created:
                     try:
                         self.k8s.delete_namespaced_pod(pod_name, self.namespace)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         if not _is_not_found(e):
                             logger.warning("Pod cleanup failed after partial creation: %s", type(e).__name__)
                 if secret_created:
                     try:
                         self.k8s.delete_namespaced_secret(secret_name, self.namespace)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         if not _is_not_found(e):
                             logger.warning("Secret cleanup failed after partial creation: %s", type(e).__name__)
-            except Exception:
+            except Exception:  # noqa: BLE001,S110
                 # Don't let cleanup errors mask original error
                 pass
             raise

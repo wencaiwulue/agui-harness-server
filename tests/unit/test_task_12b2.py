@@ -655,14 +655,6 @@ async def test_resume_payload_dispatch_shape(store):
         raw_request=raw_request,
     )
 
-    type('MockClient', (), {
-        'start_workflow': lambda *args, **kwargs: None,
-        'get_workflow_handle': lambda *args: type('MockHandle', (), {
-            'signal': lambda *args, **kwargs: None,
-        }),
-    })()
-    type('MockWorkflow', (), {'run': None})()
-
     # The key is that resume events go through the same envelope format
     assert "payload_json" in event_dict
     assert "request" in event_dict["payload_json"]

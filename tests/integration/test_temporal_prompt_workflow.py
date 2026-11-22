@@ -158,7 +158,6 @@ async def test_task_12b2_e2e_with_real_store_and_inbox():
     assert not duplicate
     assert inbox_event["payload_json"]["request"] == raw_request
     assert "request_hash" in inbox_event["payload_json"]
-    inbox_event["payload_json"]["request_hash"]
 
     # Requirement 2: Verify no workflow_run_id is set yet (no false fencing)
     from sqlalchemy.ext.asyncio import AsyncSession

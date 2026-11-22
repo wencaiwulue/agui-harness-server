@@ -443,7 +443,7 @@ class MemoryService:
 
             # Validate embedding dimensions and finiteness
             self._validate_embedding(embedding)
-        except Exception:
+        except Exception:  # noqa: BLE001
             # Model failed - record failed curation if we can
             try:
                 async with self._session_factory() as session, session.begin():
@@ -458,7 +458,7 @@ class MemoryService:
                         finished_at=datetime.now(UTC),
                         error_code="MEMORY_MODEL_ERROR",
                     ))
-            except Exception:
+            except Exception:  # noqa: BLE001,S110
                 # Failed to even record the failure - just return the result
                 pass
             return CurationResult("failed", source_ids, 0)
