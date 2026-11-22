@@ -280,22 +280,22 @@ class KubernetesGVisorBackend:
                 runner_token=runner_token,
                 spec=spec
             )
-        except (OSError, ValueError, TypeError, AttributeError, LookupError, httpx.HTTPError):
-            # Clean up anything that was created
+        except Exception:
+            # Catch all exceptions from external Kubernetes client to ensure proper cleanup
             try:
                 if pod_created:
                     try:
                         self.k8s.delete_namespaced_pod(pod_name, self.namespace)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         if not _is_not_found(e):
                             logger.warning("Pod cleanup failed after partial creation: %s", type(e).__name__)
                 if secret_created:
                     try:
                         self.k8s.delete_namespaced_secret(secret_name, self.namespace)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         if not _is_not_found(e):
                             logger.warning("Secret cleanup failed after partial creation: %s", type(e).__name__)
-            except (OSError, ValueError, TypeError, AttributeError, LookupError, httpx.HTTPError):
+            except Exception:  # noqa: BLE001,S110
                 # Don't let cleanup errors mask original error
                 pass
             raise
@@ -345,7 +345,7 @@ class KubernetesGVisorBackend:
         # Delete Pod
         try:
             self.k8s.delete_namespaced_pod(pod_name, self.namespace)
-        except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
+        except Exception as e:
             if not _is_not_found(e):
                 logger.warning("Pod deletion failed for %s: %s", pod_name, type(e).__name__)
                 raise
@@ -353,7 +353,7 @@ class KubernetesGVisorBackend:
         # Delete Secret
         try:
             self.k8s.delete_namespaced_secret(secret_name, self.namespace)
-        except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
+        except Exception as e:
             if not _is_not_found(e):
                 logger.warning("Secret deletion failed for %s: %s", secret_name, type(e).__name__)
                 raise

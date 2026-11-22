@@ -467,7 +467,7 @@ async def test_task_12b2_http_api_acceptance():
             try:
                 handle = env.client.get_workflow_handle(workflow_id)
                 await handle.cancel()
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
                 pass
 
     # Now test invalid-engine case - real HTTP request, no pre-created FAILED run

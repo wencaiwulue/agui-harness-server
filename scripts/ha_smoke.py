@@ -240,7 +240,7 @@ async def wait_for_pods_deleted(
                         if deletion_ts is None:
                             # Still active with no deletion timestamp
                             remaining_active.append(pod_name)
-            except Exception:
+            except (ValueError, TypeError, AttributeError, LookupError):
                 # If JSON parse fails, fall back to just checking presence
                 current_pods = get_pods_by_label("app=agui-harness-worker", namespace)
                 remaining_active = [p for p in pod_names if p in current_pods]
@@ -423,7 +423,7 @@ async def wait_for_terminal_state(
         except httpx.HTTPError as e:
             last_error = f"HTTP error polling events: {type(e).__name__}"
             await asyncio.sleep(1)
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError) as e:
             last_error = f"Error polling events: {type(e).__name__}"
             await asyncio.sleep(1)
         else:
@@ -519,7 +519,7 @@ async def scenario_timer_recovery(
                         try:
                             resp_body = e.response.json()
                             error_msg += f" - {resp_body}"
-                        except Exception:
+                        except (ValueError, TypeError, AttributeError):
                             resp_text = e.response.text[:200]
                             error_msg += f" - {resp_text}"
                         details["initial_error"] = error_msg
@@ -668,7 +668,7 @@ async def scenario_timer_recovery(
                                         error_message = "No valid follow-up run_id found for terminal event"
                                         logger.error(error_message)
 
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, httpx.HTTPError, asyncio.CancelledError, subprocess.SubprocessError) as e:
             error_message = f"Scenario failed: {type(e).__name__}"
             logger.error(error_message)
 
@@ -855,7 +855,7 @@ async def scenario_active_worker_loss(
                             error_message = f"Unexpected terminal event type: {terminal_type}"
                             logger.error(error_message)
 
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, httpx.HTTPError, asyncio.CancelledError, subprocess.SubprocessError) as e:
             error_message = f"Scenario failed: {type(e).__name__}"
             logger.error(error_message)
 
@@ -1055,7 +1055,7 @@ async def scenario_cnpg_failover(
                                     passed = True
                                     logger.info("CNPG failover scenario completed successfully - RPO=0 verified!")
 
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, httpx.HTTPError, asyncio.CancelledError, subprocess.SubprocessError) as e:
             error_message = f"Scenario failed: {type(e).__name__}"
             logger.error(error_message)
 
@@ -1199,7 +1199,7 @@ async def static_tests(result: HASmokeResult) -> None:
             error_msg = "EXECUTION_UNKNOWN not found in RunStatus"
     except ImportError as e:
         error_msg = f"Failed to import domain model: {e}"
-    except Exception as e:
+    except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
         error_msg = f"Static test failed: {type(e).__name__}"
 
     result.scenarios.append(
@@ -1227,7 +1227,7 @@ async def static_tests(result: HASmokeResult) -> None:
                 passed = False
                 error_msg = f"Missing required function: {func_name}"
                 break
-    except Exception as e:
+    except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
         passed = False
         error_msg = f"Structure test failed: {type(e).__name__}"
 
@@ -1265,7 +1265,7 @@ async def static_tests(result: HASmokeResult) -> None:
                 error_msg = "Found subprocess.run without explicit shell=False"
                 break
 
-    except Exception as e:
+    except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
         passed = False
         error_msg = f"Security test failed: {type(e).__name__}"
 

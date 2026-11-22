@@ -88,8 +88,8 @@ class JsonRpcProcess:
                     continue
         except asyncio.CancelledError:
             pass
-        except Exception as e:
-            # Propagate errors as ENGINE_ERROR events
+        except Exception as e:  # noqa: BLE001
+            # Catch all exceptions from external SDK to ensure proper cleanup and error redaction
             await self._notification_queue.put({
                 "method": "_internal_error",
                 "params": {"error": str(e)}
@@ -322,7 +322,7 @@ class CodexDriver(BaseDriver):
             if self.rpc:
                 async for notification in self.rpc.read_notifications():
                     await self._convert_notification(notification)
-        except Exception as error:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError) as error:
             await self.queue.put(EngineEvent("error", {
                 "code": "ENGINE_ERROR",
                 "message": f"Codex stream failed ({type(error).__name__})",

@@ -2,6 +2,7 @@
 
 Tests verify the implementation of all 9 requirements with real behavioral tests.
 """
+import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -372,7 +373,7 @@ async def test_orphan_detection_uses_event_run_id_first():
 
         try:
             await execute_turn(event)
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
             pass
 
         # Should have looked up "run-from-event" first
@@ -587,7 +588,7 @@ async def test_fencing_context_cleared_in_finally():
         # Even though it raises, context should be cleared
         try:
             await execute_turn(event)
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
             pass
 
         # Verify context is clear

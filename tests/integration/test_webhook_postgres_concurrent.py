@@ -4,10 +4,13 @@ Set AH_RUN_POSTGRES_TESTS=1 to run these tests. Requires Docker to be available.
 """
 import asyncio
 import os
+import subprocess
+import time
 import uuid
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Skip all tests unless AH_RUN_POSTGRES_TESTS=1
@@ -20,8 +23,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def postgres_container():
     """Spin up a throwaway PostgreSQL container with pgvector for testing."""
-    import subprocess
-    import time
 
     container_name = f"agui-harness-test-postgres-{uuid.uuid4().hex[:8]}"
     port = 54321
@@ -53,7 +54,7 @@ def postgres_container():
                 if result.returncode == 0 and "accepting connections" in result.stdout:
                     print("PostgreSQL is ready!")
                     break
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError, subprocess.SubprocessError):
                 pass
             time.sleep(1)
         else:
@@ -71,7 +72,7 @@ def postgres_container():
             subprocess.run(["docker", "stop", container_name], capture_output=True, check=False)
             subprocess.run(["docker", "rm", container_name], capture_output=True, check=False)
             print("Container cleaned up successfully")
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, subprocess.SubprocessError) as e:
             print(f"Warning: cleanup failed: {e}")
 
 
@@ -132,7 +133,7 @@ async def test_postgres_concurrent_webhook_inserts(postgres_store):
                 prompt=prompt
             )
             return (task_id, "success", result)
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, SQLAlchemyError) as e:
             return (task_id, "error", str(e))
 
     # Launch many concurrent tasks

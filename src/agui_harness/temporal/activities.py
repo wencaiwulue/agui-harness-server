@@ -3,6 +3,7 @@ import contextlib
 import logging
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError, CancelledError
 
@@ -374,7 +375,7 @@ async def execute_turn(event: dict) -> str:
                 logger.info(f"Successfully marked inbox event {event_id} as cancelled at outer level")
             except FencedExecutionError:
                 logger.warning(f"FencedExecutionError when marking inbox event {event_id} as cancelled at outer level")
-            except Exception as e:
+            except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                 logger.error(f"Unexpected error when marking inbox event {event_id} as cancelled at outer level: {e}")
         raise
 
@@ -414,10 +415,10 @@ async def execute_turn(event: dict) -> str:
                     logger.info(f"Finally calling mark_cancelled on event {event_id} in finally block")
                     try:
                         await services.inbox.mark_cancelled(event_id, workflow_run_id)
-                    except Exception:
+                    except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                         # If we can't mark (e.g., DB is closed in test), just skip
                         pass
-            except Exception:
+            except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
                 # We tried our best - if something goes wrong in the finally block, just ignore it
                 pass
 

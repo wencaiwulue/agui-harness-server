@@ -46,7 +46,7 @@ async def _wait_for_processed(handle, expected_count, expected_status=None, time
             processed_count = await handle.query("processed_event_count")
             if processed_count == expected_count and (expected_status is None or last_status == expected_status):
                 break
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError):
             pass
         await asyncio.sleep(0.1)
     return last_status, processed_count
@@ -245,7 +245,7 @@ async def test_inbox_recovery_service_recovers_pending_event_with_real_workflow(
             # Cleanup
             try:
                 await handle.cancel()
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
                 pass
 
 
@@ -435,7 +435,7 @@ async def test_real_blocking_http_cancel_acceptance(tmp_path):
                         processed_count = await handle.query("processed_event_count")
                         if processed_count >= 2:
                             break
-                    except Exception:
+                    except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
                         pass
                     await asyncio.sleep(0.1)
                 assert processed_count == 2, f"Expected 2 processed events, got {processed_count}"
@@ -443,7 +443,7 @@ async def test_real_blocking_http_cancel_acceptance(tmp_path):
                 # 9. Only cancel the workflow as final cleanup after assertions
                 try:
                     await handle.cancel()
-                except Exception:
+                except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
                     pass
 
 
@@ -559,7 +559,7 @@ async def test_activity_handle_submit_cancel_distinguishes_workflow_cancellation
                 await asyncio.wait_for(handle.result(), timeout=5.0)
             except TemporalCancelledError:
                 pass
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
                 # Workflow might have already completed
                 pass
 
@@ -569,7 +569,7 @@ async def test_activity_handle_submit_cancel_distinguishes_workflow_cancellation
             # Cleanup
             try:
                 await handle.cancel()
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
                 pass
 
 

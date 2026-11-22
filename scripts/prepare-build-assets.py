@@ -181,7 +181,7 @@ def main() -> int:
             # Download using the found URL
             download_file(wheel_url, path)
 
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, httpx.HTTPError) as e:
             print(f"❌ Failed to process {package}: {e}")
             return 1
 

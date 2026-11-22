@@ -373,7 +373,7 @@ class InboxStore:
                         workspace=thread.workspace_id,
                         model=thread.model
                     )
-                except Exception:
+                except (TypeError, ValueError, AttributeError):
                     # If normalization fails, use prompt directly
                     normalized_request = prompt
             else:
@@ -474,7 +474,7 @@ class InboxStore:
                         workspace=thread.workspace_id,
                         model=thread.model
                     )
-                except Exception:
+                except (TypeError, ValueError, AttributeError):
                     # If normalization fails, use prompt directly
                     normalized_request = prompt
             else:
