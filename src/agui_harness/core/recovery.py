@@ -45,24 +45,24 @@ class RecoveryService:
             try:
                 if self.execution:
                     await self.execution.close(session)
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                 logger.warning(f"Failed to close execution session {session.id}: {type(e).__name__}")
             finally:
                 try:
                     await self.store.complete_execution_session(session.id, ExecutionSessionStatus.FAILED)
-                except Exception as e:
+                except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                     logger.warning(f"Failed to mark execution session {session.id} complete: {type(e).__name__}")
 
         # Revoke active leases
         for lease in await self.store.active_leases():
             try:
                 await self.credentials.revoke(lease)
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                 logger.warning(f"Failed to revoke lease {lease.provider_ref}: {type(e).__name__}")
             finally:
                 try:
                     await self.store.revoke_lease(lease.provider_ref)
-                except Exception as e:
+                except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                     logger.warning(f"Failed to mark lease {lease.provider_ref} revoked: {type(e).__name__}")
 
     async def start_background_tasks(self):
@@ -99,7 +99,7 @@ class RecoveryService:
             try:
                 now = datetime.now(UTC)
                 await self.store.expire_open_interrupts(now)
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                 logger.warning(f"Error in approval expiry loop: {type(e).__name__}")
             await asyncio.sleep(60)  # Check every minute
 
@@ -108,7 +108,7 @@ class RecoveryService:
         while self._running:
             try:
                 await self._enforce_execution_deadlines()
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                 logger.warning(f"Error in execution deadline loop: {type(e).__name__}")
             await asyncio.sleep(self.settings.execution_deadline_check_interval_seconds)
 
@@ -137,24 +137,24 @@ class RecoveryService:
             try:
                 if self.execution:
                     await self.execution.close(session)
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                 logger.warning(f"Failed to close session {session.id} for run {run.id}: {type(e).__name__}")
             finally:
                 try:
                     await self.store.complete_execution_session(session.id, ExecutionSessionStatus.FAILED)
-                except Exception as e:
+                except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                     logger.warning(f"Failed to mark session {session.id} complete: {type(e).__name__}")
 
         # Revoke active leases associated with this thread
         for lease in await self.store.active_leases_for_thread(run.thread_id):
             try:
                 await self.credentials.revoke(lease)
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                 logger.warning(f"Failed to revoke lease for run {run.id}: {type(e).__name__}")
             finally:
                 try:
                     await self.store.revoke_lease(lease.provider_ref)
-                except Exception as e:
+                except (OSError, ValueError, TypeError, AttributeError, LookupError) as e:
                     logger.warning(f"Failed to mark lease revoked for run {run.id}: {type(e).__name__}")
 
         # Mark run as failed with timeout error
