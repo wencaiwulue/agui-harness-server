@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 from temporalio import workflow
@@ -168,7 +169,7 @@ class AgentThreadWorkflow:
                         lambda: len(self._event_queue) > 0,
                         timeout=timeout
                     )
-                except TimeoutError:
+                except asyncio.TimeoutError:  # noqa: UP041
                     # Timeout is expected
                     pass
             else:

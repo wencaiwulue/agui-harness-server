@@ -2,11 +2,10 @@
 import uuid
 
 from fastapi import APIRouter, Request
-from temporalio.exceptions import TemporalError
 
 from agui_harness.errors import HarnessError
 from agui_harness.store.webhook_sources import token_matches
-from agui_harness.temporal.client import dispatch_inbox_event
+from agui_harness.temporal.client import dispatch_inbox_event, start_or_signal  # noqa: F401
 from agui_harness.temporal.requests import (
     generate_server_request_hash,
     normalize_to_run_agent_input,
@@ -118,7 +117,7 @@ async def ingest_webhook(source: str, body: dict, request: Request):
         except HarnessError:
             # TEMPORAL_UNAVAILABLE - re-raise it (event is safely persisted)
             raise
-        except (TemporalError, OSError):
+        except Exception:  # noqa: BLE001
             # Other errors - convert to TEMPORAL_UNAVAILABLE (safe error, no secrets exposed)
             raise HarnessError(
                 "TEMPORAL_UNAVAILABLE",

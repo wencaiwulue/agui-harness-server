@@ -12,6 +12,7 @@ import asyncio
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import CancelledError as TemporalCancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
@@ -557,7 +558,7 @@ async def test_activity_handle_submit_cancel_distinguishes_workflow_cancellation
             try:
                 await handle.cancel()
                 await asyncio.wait_for(handle.result(), timeout=5.0)
-            except TemporalCancelledError:
+            except (TemporalCancelledError, WorkflowFailureError):
                 pass
             except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError, RuntimeError):
                 # Workflow might have already completed
