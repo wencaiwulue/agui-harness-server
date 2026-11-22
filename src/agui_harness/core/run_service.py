@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -27,7 +28,6 @@ from agui_harness.ports.credentials import CredentialBroker
 from agui_harness.ports.execution import ExecutionBackend
 from agui_harness.ports.store import StateStore
 from agui_harness.ports.workspace import WorkspaceProvider
-import contextlib
 
 
 class RunService:

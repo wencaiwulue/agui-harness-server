@@ -24,7 +24,6 @@ from agui_harness.errors import HarnessError
 from agui_harness.ports.store import StateStore
 
 # Import inbox models to ensure they're registered with Base.metadata
-from agui_harness.store import inbox_models
 from agui_harness.store.fencing import FencedExecutionError, get_fencing_context
 from agui_harness.store.inbox_models import InboxEventRow
 from agui_harness.store.models import (

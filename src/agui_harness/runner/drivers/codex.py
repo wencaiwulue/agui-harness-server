@@ -5,6 +5,7 @@ Integrates with Codex CLI's JSON-RPC app-server protocol for AI execution.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -15,7 +16,6 @@ from typing import Any
 from agui_harness.domain import EngineEvent
 from agui_harness.errors import HarnessError
 from agui_harness.runner.drivers.base import BaseDriver
-import contextlib
 
 
 class JsonRpcProcess:

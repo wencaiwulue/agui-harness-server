@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 
@@ -10,7 +11,6 @@ from agui_harness.api.auth import current_user
 from agui_harness.api.schemas import RunAgentInput
 from agui_harness.domain import Engine, RunStatus
 from agui_harness.errors import HarnessError
-import contextlib
 
 router = APIRouter()
 

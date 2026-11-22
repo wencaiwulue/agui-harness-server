@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import UTC, datetime, timedelta
 
 from agui_harness.domain import ExecutionSessionStatus, Run, RunStatus
-import contextlib
 
 logger = logging.getLogger(__name__)
 

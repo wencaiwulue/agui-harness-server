@@ -126,7 +126,6 @@ class MemoryService:
                 await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
 
             # Create tables (uses shared Base with memory models imported)
-            from agui_harness.store import memory_models
             await conn.run_sync(Base.metadata.create_all)
 
             # Create HNSW index for cosine distance if it doesn't exist (PostgreSQL only)

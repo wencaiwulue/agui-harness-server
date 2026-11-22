@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 
@@ -24,7 +25,6 @@ from claude_agent_sdk.types import (
 
 from agui_harness.domain import ApprovalDecision, EngineEvent
 from agui_harness.runner.drivers.base import BaseDriver
-import contextlib
 
 
 class ClaudeCodeDriver(BaseDriver):

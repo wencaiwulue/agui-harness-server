@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -13,7 +14,6 @@ from agui_harness.store.fencing import (
     set_fencing_context,
 )
 from agui_harness.temporal.services import get_services
-import contextlib
 
 logger = logging.getLogger(__name__)
 
