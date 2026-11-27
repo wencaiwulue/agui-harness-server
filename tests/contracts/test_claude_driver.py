@@ -1,20 +1,21 @@
-import pytest
 import asyncio
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
+import pytest
 from claude_agent_sdk.types import (
+    AssistantMessage,
     PermissionResultAllow,
     PermissionResultDeny,
-    StreamEvent,
-    AssistantMessage,
-    UserMessage,
     ResultMessage,
+    StreamEvent,
     TextBlock,
-    ToolUseBlock,
     ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
 )
 
-from agui_harness.domain import EngineEvent, StartRunCommand, ApprovalDecision
+from agui_harness.domain import ApprovalDecision, StartRunCommand
 
 
 class FakeClaudeClient:

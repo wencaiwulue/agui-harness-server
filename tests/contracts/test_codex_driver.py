@@ -1,8 +1,10 @@
-import pytest
 import asyncio
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
-from agui_harness.domain import EngineEvent, StartRunCommand, ApprovalDecision
+import pytest
+
+from agui_harness.domain import ApprovalDecision
 from agui_harness.errors import HarnessError
 
 
@@ -481,6 +483,7 @@ async def test_turn_completed_emits_native_session_reference(codex_driver):
 @pytest.mark.asyncio
 async def test_process_exit_rejects_pending_requests(session_spec):
     from types import SimpleNamespace
+
     from agui_harness.runner.drivers.codex import JsonRpcProcess
 
     class EmptyStdout:

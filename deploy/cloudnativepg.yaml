@@ -1,0 +1,208 @@
+# ============================================================
+# CloudNativePG Cluster - agui-postgres
+# ============================================================
+#
+# Requirements met:
+# - instances: 2
+# - synchronous replication: method=any, number=1, dataDurability=required
+# - primaryUpdateStrategy: unsupervised
+# - 10Gi storage
+# - existing initdb owner/secret pattern
+#
+# Synchronous commit provides RPO=0 while a synchronous standby
+# is healthy and pauses writes when durability cannot be met.
+#
+# TLS and infrastructure encryption assumptions:
+# - CNPG enables TLS by default for client-server communication
+# - PostgreSQL uses certificate authentication between primary and replicas
+# - Data at rest encryption depends on underlying storage class
+# - Secrets are Kubernetes Secrets with proper RBAC protections
+#
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: agui-postgres
+spec:
+  instances: 2
+
+  # Synchronous replication configuration
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+    pg_hba:
+      # Allow local connections
+      - host all all 127.0.0.1/32 trust
+      - host all all ::1/128 trust
+      # Allow connections from same namespace with password auth
+      - host all all 10.0.0.0/8 scram-sha-256
+      - host all all 172.16.0.0/12 scram-sha-256
+      - host all all 192.168.0.0/16 scram-sha-256
+
+  # Unsupervised primary updates for HA
+  primaryUpdateStrategy: unsupervised
+
+  # Storage configuration
+  storage:
+    size: 10Gi
+
+  # Bootstrap using existing secret pattern
+  bootstrap:
+    initdb:
+      database: agui_harness
+      owner: agui
+      secret:
+        name: agui-postgres-credentials
+      # Enable extensions we'll need
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector;
+
+  # Configure additional databases (temporal, temporal_visibility)
+  # using a job that runs after cluster is ready
+  enableSuperuserAccess: true
+  superuserSecret:
+    name: agui-postgres-superuser
+
+  # Resource configuration
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+  # Pod anti-affinity for HA
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: preferred
+    topologyKey: kubernetes.io/hostname
+
+  # Monitoring
+  monitoring:
+    enablePodMonitor: false
+---
+# ============================================================
+# Bootstrap Job - Create additional databases
+# ============================================================
+# This job runs after the CNPG cluster is ready and creates
+# the Temporal default and visibility databases.
+#
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agui-postgres-bootstrap
+spec:
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: bootstrap
+        image: docker.io/library/postgres:16-alpine
+        env:
+        - name: PGHOST
+          value: agui-postgres-rw
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              name: agui-postgres-superuser
+              key: username
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: agui-postgres-superuser
+              key: password
+        command:
+        - /bin/sh
+        - -c
+        - |
+          set -e
+          until psql -d postgres -c 'SELECT 1;'; do
+            echo "Waiting for PostgreSQL..."
+            sleep 5
+          done
+
+          if [ "$(psql -d postgres -tAc "SELECT COUNT(*) FROM pg_catalog.pg_roles WHERE rolname='temporal'")" = "0" ]; then
+            escaped_password=$(printf '%s' "$PGPASSWORD" | sed "s/'/''/g")
+            printf "CREATE USER temporal WITH PASSWORD '%s';\n" "$escaped_password" | psql -d postgres
+          fi
+
+          printf "SELECT 'CREATE DATABASE temporal' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal')\\gexec\n" | psql -d postgres
+          psql -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE temporal TO temporal;"
+          psql -d temporal -c "GRANT ALL ON SCHEMA public TO temporal;"
+          printf "SELECT 'CREATE DATABASE temporal_visibility' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal_visibility')\\gexec\n" | psql -d postgres
+          psql -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE temporal_visibility TO temporal;"
+          psql -d temporal_visibility -c "GRANT ALL ON SCHEMA public TO temporal;"
+          echo "Bootstrap complete!"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-postgres-runtime
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: agui-postgres
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - {port: 5432, protocol: TCP}
+        - {port: 8000, protocol: TCP}
+        - {port: 9187, protocol: TCP}
+  egress:
+    - to:
+        - podSelector: {}
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - ipBlock: {cidr: 10.0.0.0/8}
+        - ipBlock: {cidr: 172.16.0.0/12}
+        - ipBlock: {cidr: 192.168.0.0/16}
+        - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-postgres-bootstrap-allow
+spec:
+  podSelector:
+    matchLabels:
+      job-name: agui-postgres-bootstrap
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: agui-postgres
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}

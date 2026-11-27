@@ -5,7 +5,7 @@ FROM node:22-bookworm-slim
 COPY --from=python /usr/local /usr/local
 # Node's slim image does not include the OpenSSL runtime required by Python.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends libssl3 libsqlite3-0 bubblewrap && \
+    apt-get install -y --no-install-recommends libssl3 libsqlite3-0 bubblewrap libpq5 && \
     rm -rf /var/lib/apt/lists/*
 # Create non-root user (matches control-plane for consistency)
 RUN useradd --create-home --uid 10001 harness

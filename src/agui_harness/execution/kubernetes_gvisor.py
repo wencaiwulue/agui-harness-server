@@ -1,13 +1,17 @@
 """Kubernetes gVisor ExecutionBackend."""
 from __future__ import annotations
+
 import asyncio
 import json
 import logging
 import re
 import secrets
-from typing import AsyncIterator, Any
-from kubernetes import client
+from collections.abc import AsyncIterator
+from typing import Any
+
 import httpx
+from kubernetes import client
+
 from agui_harness.domain import Capability, EngineEvent, ExecutionSession, SessionSpec
 
 logger = logging.getLogger(__name__)
@@ -56,12 +60,10 @@ class KubernetesGVisorBackend:
         readiness_poll_interval: float | None = None
     ):
         # Validate first before setting defaults
-        if readiness_timeout is not None:
-            if not isinstance(readiness_timeout, (int, float)) or readiness_timeout <= 0:
-                raise ValueError("readiness_timeout must be a positive number")
-        if readiness_poll_interval is not None:
-            if not isinstance(readiness_poll_interval, (int, float)) or readiness_poll_interval <= 0:
-                raise ValueError("readiness_poll_interval must be a positive number")
+        if readiness_timeout is not None and (not isinstance(readiness_timeout, (int, float)) or readiness_timeout <= 0):
+            raise ValueError("readiness_timeout must be a positive number")
+        if readiness_poll_interval is not None and (not isinstance(readiness_poll_interval, (int, float)) or readiness_poll_interval <= 0):
+            raise ValueError("readiness_poll_interval must be a positive number")
 
         self.k8s = k8s
         self.namespace = namespace
@@ -211,30 +213,34 @@ class KubernetesGVisorBackend:
         self,
         url: str,
         json_payload: Any,
-        runner_token: str
+        runner_token: str | None
     ) -> AsyncIterator[EngineEvent]:
         """Shared NDJSON streaming with proper error mapping."""
+        if runner_token is None:
+            yield EngineEvent("error", {"code": "EXECUTION_LOST", "message": "Missing runner token for authentication"})
+            return
+
         received_approval_request = False
 
         try:
-            async with httpx.AsyncClient(timeout=None, trust_env=False) as client_http:
-                async with client_http.stream(
-                    "POST",
-                    url,
-                    json=json_payload,
-                    headers={"Authorization": f"Bearer {runner_token}"}
-                ) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if line:
-                            data = json.loads(line)
-                            event = EngineEvent(data["kind"], data.get("payload", {}))
-                            yield event
-                            # Only set marker when actual approval_requested is received
-                            if event.kind == "approval_requested":
-                                received_approval_request = True
-                                return
-        except (httpx.HTTPError, json.JSONDecodeError) as e:
+            async with httpx.AsyncClient(timeout=None, trust_env=False) as client_http, client_http.stream(
+                "POST",
+                url,
+                json=json_payload,
+                headers={"Authorization": f"Bearer {runner_token}"}
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if line:
+                        data = json.loads(line)
+                        event = EngineEvent(data["kind"], data.get("payload", {}))
+                        yield event
+                        # Only set marker when actual approval_requested is received
+                        if event.kind == "approval_requested":
+                            received_approval_request = True
+                            # Stop streaming after approval_requested - driver pauses for approval
+                            return
+        except (httpx.HTTPError, json.JSONDecodeError):
             code = "EXECUTION_UNKNOWN" if received_approval_request else "EXECUTION_LOST"
             message = "Execution state is unknown" if received_approval_request else "Runner execution was lost"
             yield EngineEvent("error", {"code": code, "message": message})
@@ -281,21 +287,21 @@ class KubernetesGVisorBackend:
                 spec=spec
             )
         except Exception:
-            # Clean up anything that was created
+            # Catch all exceptions from external Kubernetes client to ensure proper cleanup
             try:
                 if pod_created:
                     try:
                         self.k8s.delete_namespaced_pod(pod_name, self.namespace)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         if not _is_not_found(e):
                             logger.warning("Pod cleanup failed after partial creation: %s", type(e).__name__)
                 if secret_created:
                     try:
                         self.k8s.delete_namespaced_secret(secret_name, self.namespace)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         if not _is_not_found(e):
                             logger.warning("Secret cleanup failed after partial creation: %s", type(e).__name__)
-            except Exception:
+            except Exception:  # noqa: BLE001,S110
                 # Don't let cleanup errors mask original error
                 pass
             raise

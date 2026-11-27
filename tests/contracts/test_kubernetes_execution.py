@@ -1,13 +1,18 @@
 import json
 import re
 from dataclasses import replace
+from unittest.mock import patch
+
 import httpx
 import pytest
 import respx
 from kubernetes import client
-from unittest.mock import patch
+
 from agui_harness.domain import Capability
-from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend, _is_not_found
+from agui_harness.execution.kubernetes_gvisor import (
+    KubernetesGVisorBackend,
+    _is_not_found,
+)
 from agui_harness.testing.fakes import FakeKubernetesClient
 
 
@@ -305,9 +310,9 @@ async def test_secret_cleanup_on_pod_creation_failure(session_spec):
     backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
 
     # Patch _wait_for_readiness so it doesn't interfere
-    with patch.object(backend, '_wait_for_readiness'):
-        with pytest.raises(Exception, match="pod creation failed"):
-            await backend.ensure_session(session_spec)
+    from kubernetes import client
+    with patch.object(backend, '_wait_for_readiness'), pytest.raises(client.ApiException, match="InternalError"):
+        await backend.ensure_session(session_spec)
 
     # Verify Secret was created then deleted (cleaned up)
     assert len(k8s.created_secrets) == 1
@@ -322,7 +327,7 @@ def test_pod_for_requires_lease(session_spec):
     backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
 
     # Create a spec without lease
-    from agui_harness.domain import SessionSpec, Engine
+    from agui_harness.domain import Engine, SessionSpec
     spec_without_lease = SessionSpec(
         thread_id="thread-1",
         user_id="alice",
@@ -344,7 +349,7 @@ def test_ensure_session_requires_lease_upfront(session_spec):
     backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
 
     # Create a spec without lease
-    from agui_harness.domain import SessionSpec, Engine
+    from agui_harness.domain import Engine, SessionSpec
     spec_without_lease = SessionSpec(
         thread_id="thread-1",
         user_id="alice",
@@ -365,11 +370,11 @@ def test_ensure_session_requires_lease_upfront(session_spec):
 @pytest.mark.asyncio
 async def test_cancel_ignores_404_propagates_other_errors(session_spec):
     """Test cancel_run only ignores genuine 404, propagates other failures."""
-    k8s = FakeKubernetesClient()
-    backend = KubernetesGVisorBackend(k8s=k8s, namespace="test")
+    _k8s = FakeKubernetesClient()
+    _backend = KubernetesGVisorBackend(k8s=_k8s, namespace="test")
 
     from agui_harness.domain import ExecutionSession
-    session = ExecutionSession(
+    _session = ExecutionSession(
         id="session-1",
         backend_ref="test-pod",
         native_session_ref=None,

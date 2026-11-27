@@ -1,5 +1,12 @@
-from datetime import datetime, timezone
-from agui_harness.domain import ApprovalDecision, InterruptStatus, Run, RunKind, RunStatus
+from datetime import UTC, datetime
+
+from agui_harness.domain import (
+    ApprovalDecision,
+    InterruptStatus,
+    Run,
+    RunKind,
+    RunStatus,
+)
 from agui_harness.errors import HarnessError
 
 
@@ -68,7 +75,7 @@ class ApprovalService:
             raise HarnessError("INVALID_RESUME", "no open interrupts", 409)
 
         # 6. Check for expired interrupts
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         expired_interrupts = [i for i in open_interrupts if i.expires_at <= now]
         if expired_interrupts:
             raise HarnessError("INTERRUPT_EXPIRED", "one or more interrupts have expired", 409)
@@ -88,9 +95,8 @@ class ApprovalService:
                 payload = decision.get("payload", {})
                 if "approved" not in payload or not isinstance(payload["approved"], bool):
                     raise HarnessError("INVALID_RESUME", "resolved requires boolean approved value", 409)
-            elif status == "cancelled":
-                if "payload" in decision and decision["payload"]:
-                    raise HarnessError("INVALID_RESUME", "cancelled must not carry decision payload", 409)
+            elif status == "cancelled" and decision.get("payload"):
+                raise HarnessError("INVALID_RESUME", "cancelled must not carry decision payload", 409)
 
         # 9. Check execution state
         if thread_id not in self.runs.execution_for:

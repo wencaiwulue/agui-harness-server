@@ -2,27 +2,28 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
 
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
 )
 from claude_agent_sdk.types import (
+    AssistantMessage,
     PermissionResultAllow,
     PermissionResultDeny,
-    ToolPermissionContext,
-    StreamEvent,
-    AssistantMessage,
-    UserMessage,
     ResultMessage,
+    StreamEvent,
     TextBlock,
-    ToolUseBlock,
+    ToolPermissionContext,
     ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
 )
 
-from agui_harness.domain import EngineEvent, ApprovalDecision
+from agui_harness.domain import ApprovalDecision, EngineEvent
 from agui_harness.runner.drivers.base import BaseDriver
 
 
@@ -74,6 +75,10 @@ class ClaudeCodeDriver(BaseDriver):
     ) -> PermissionResultAllow | PermissionResultDeny:
         """Handle permission requests by pausing and waiting for approval."""
         tool_use_id = context.tool_use_id
+        if tool_use_id is None:
+            # Deny requests without valid tool_use_id
+            return PermissionResultDeny(message="No tool_use_id available for permission request")
+
         future = asyncio.get_running_loop().create_future()
         self.pending[tool_use_id] = future
         self.pending_tool_inputs[tool_use_id] = (tool_name, tool_input)
@@ -166,7 +171,8 @@ class ClaudeCodeDriver(BaseDriver):
                 elif isinstance(msg, ResultMessage):
                     await self._convert_result_message(msg)
 
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
+            # Catch all exceptions from external SDK to ensure proper cleanup and error redaction
             await self.queue.put(EngineEvent("error", {
                 "code": "ENGINE_ERROR",
                 "message": f"Claude Code stream failed ({type(error).__name__})",
@@ -218,9 +224,8 @@ class ClaudeCodeDriver(BaseDriver):
                     )
                 )
             # Convert TextBlock to text_delta
-            elif isinstance(block, TextBlock):
-                if block.text:
-                    await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
+            elif isinstance(block, TextBlock) and block.text:
+                await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
 
     async def _convert_user_message(self, msg: UserMessage) -> None:
         """Convert a UserMessage to EngineEvents.
@@ -256,9 +261,8 @@ class ClaudeCodeDriver(BaseDriver):
                         )
                     )
                 # Convert TextBlock to text_delta
-                elif isinstance(block, TextBlock):
-                    if block.text:
-                        await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
+                elif isinstance(block, TextBlock) and block.text:
+                    await self.queue.put(EngineEvent("text_delta", {"text": block.text}))
 
     async def _convert_result_message(self, msg: ResultMessage) -> None:
         """Convert a ResultMessage to EngineEvents.
@@ -316,10 +320,8 @@ class ClaudeCodeDriver(BaseDriver):
         # Cancel the stream task if it's running
         if self._stream_task and not self._stream_task.done():
             self._stream_task.cancel()
-            try:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(self._stream_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
 
         # Deny any pending permissions
         for tool_use_id, future in list(self.pending.items()):

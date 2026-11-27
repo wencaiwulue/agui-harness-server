@@ -1,38 +1,47 @@
 from __future__ import annotations
-from datetime import datetime, timedelta, timezone
+
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from agui_harness.domain import (
+    CredentialLease,
     Engine,
+    ExecutionSession,
+    ExecutionSessionStatus,
+    InterruptRecord,
+    InterruptStatus,
+    Run,
     RunKind,
     RunStatus,
-    Thread,
-    Run,
-    StoredEvent,
-    ExecutionSession,
     SessionSpec,
-    CredentialLease,
-    InterruptStatus,
-    InterruptRecord,
-    ExecutionSessionStatus,
+    StoredEvent,
+    Thread,
 )
 from agui_harness.errors import HarnessError
 from agui_harness.ports.store import StateStore
+
+# Import inbox models to ensure they're registered with Base.metadata
+from agui_harness.store.fencing import FencedExecutionError, get_fencing_context
+from agui_harness.store.inbox_models import InboxEventRow
 from agui_harness.store.models import (
     Base,
-    ThreadRow,
-    RunRow,
-    EventRow,
-    InterruptRow,
-    ExecutionSessionRow,
     CredentialLeaseRow,
+    EventRow,
+    ExecutionSessionRow,
+    InterruptRow,
+    RunRow,
+    ThreadRow,
 )
 
 
 def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
+    # expires_at is not nullable in the model
+    expires_at = row.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
     return InterruptRecord(
         id=row.id,
         thread_id=row.thread_id,
@@ -42,7 +51,7 @@ def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
         request=row.request_json,
         response=row.response_json,
         status=row.status,
-        expires_at=row.expires_at.replace(tzinfo=timezone.utc),
+        expires_at=expires_at,
         resolution_run_id=row.resolution_run_id,
     )
 
@@ -52,10 +61,71 @@ class SQLiteStore(StateStore):
         self.engine = create_async_engine(url)
         self.url = url
 
+    async def _verify_fencing(self) -> None:
+        """Verify fencing before allowing writes.
+
+        If we have a fencing context with an event_id and workflow_run_id,
+        verify that the event exists and either:
+        1. Has no workflow_run_id yet, OR
+        2. Has a workflow_run_id equal to the current token
+
+        Raises:
+            FencedExecutionError: If the event is owned by another workflow
+        """
+        event_id, workflow_run_id = get_fencing_context()
+
+        # Legacy context (None, None) is unrestricted
+        if event_id is None and workflow_run_id is None:
+            return
+
+        # If we have an event_id but no workflow_run_id, that's odd but allow
+        if event_id is None:
+            return
+
+        # Look up the event in the database
+        async with AsyncSession(self.engine) as session:
+            row = await session.get(InboxEventRow, event_id)
+
+            # If event doesn't exist, allow (might be pre-inbox mode)
+            if row is None:
+                return
+
+            # If event has no workflow_run_id yet, allow (we're claiming it)
+            if row.workflow_run_id is None:
+                return
+
+            # If event has our workflow_run_id, allow
+            if row.workflow_run_id == workflow_run_id:
+                return
+
+            # Otherwise, blocked by another workflow
+            raise FencedExecutionError(
+                f"Event {event_id} owned by workflow {row.workflow_run_id}, not {workflow_run_id}"
+            )
+
     async def migrate(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(lambda c: c.execute(text("PRAGMA journal_mode=WAL")))
+
+            # First create all tables - this is idempotent
             await conn.run_sync(Base.metadata.create_all)
+
+            # Now check if workflow_run_id column exists on inbox_events (for upgrades from old versions)
+            dialect = self.engine.dialect.name
+            if dialect == "sqlite":
+                result = await conn.execute(text("PRAGMA table_info(inbox_events)"))
+                columns = [row[1] for row in result]
+                if "workflow_run_id" not in columns:
+                    await conn.execute(text("ALTER TABLE inbox_events ADD COLUMN workflow_run_id TEXT"))
+                    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inbox_events_workflow_run_id ON inbox_events(workflow_run_id)"))
+            elif dialect == "postgresql":
+                result = await conn.execute(text("""
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_name = 'inbox_events' AND column_name = 'workflow_run_id'
+                """))
+                if not result.fetchone():
+                    await conn.execute(text("ALTER TABLE inbox_events ADD COLUMN workflow_run_id TEXT"))
+                    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inbox_events_workflow_run_id ON inbox_events(workflow_run_id)"))
 
     async def close(self) -> None:
         await self.engine.dispose()
@@ -63,17 +133,17 @@ class SQLiteStore(StateStore):
     async def create_thread(
         self, thread_id: str, user_id: str, workspace_id: str, engine: Engine, model: str | None
     ) -> Thread:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = ThreadRow(
-                    id=thread_id,
-                    user_id=user_id,
-                    workspace_id=workspace_id,
-                    engine=engine,
-                    model=model,
-                )
-                session.add(row)
-                return Thread(row.id, row.user_id, row.workspace_id, row.engine, row.model)
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = ThreadRow(
+                id=thread_id,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                engine=engine,
+                model=model,
+            )
+            session.add(row)
+            return Thread(row.id, row.user_id, row.workspace_id, row.engine, row.model)
 
     async def get_thread(self, thread_id: str) -> Thread | None:
         async with AsyncSession(self.engine) as session:
@@ -85,25 +155,25 @@ class SQLiteStore(StateStore):
     async def create_run(
         self, run_id: str, thread_id: str, kind: RunKind, request_hash: str
     ) -> Run:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                existing = await session.get(RunRow, run_id)
-                if existing is not None:
-                    if existing.request_hash != request_hash:
-                        raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
-                    return Run(
-                        existing.id, existing.thread_id, existing.status, existing.request_hash,
-                        existing.error_code, existing.started_at
-                    )
-                row = RunRow(
-                    id=run_id,
-                    thread_id=thread_id,
-                    kind=kind,
-                    status=RunStatus.QUEUED,
-                    request_hash=request_hash,
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            existing = await session.get(RunRow, run_id)
+            if existing is not None:
+                if existing.request_hash != request_hash:
+                    raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
+                return Run(
+                    existing.id, existing.thread_id, existing.status, existing.request_hash,
+                    existing.error_code, existing.started_at
                 )
-                session.add(row)
-                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            row = RunRow(
+                id=run_id,
+                thread_id=thread_id,
+                kind=kind,
+                status=RunStatus.QUEUED,
+                request_hash=request_hash,
+            )
+            session.add(row)
+            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def get_run(self, run_id: str) -> Run | None:
         async with AsyncSession(self.engine) as session:
@@ -113,19 +183,34 @@ class SQLiteStore(StateStore):
             return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def set_run_status(
-        self, run_id: str, status: RunStatus, error_code: str | None = None
+        self,
+        run_id: str,
+        status: RunStatus,
+        error_code: str | None = None,
+        *,
+        preserve_cancelled: bool = False,
     ) -> Run:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(RunRow, run_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Run not found", 404)
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(RunRow, run_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Run not found", 404)
+            if preserve_cancelled:
+                values: dict[str, Any] = {"status": status, "error_code": error_code}
+                if status == RunStatus.RUNNING and row.started_at is None:
+                    values["started_at"] = func.now()
+                await session.execute(
+                    update(RunRow)
+                    .where(RunRow.id == run_id, RunRow.status != RunStatus.CANCELLED)
+                    .values(**values)
+                )
+                await session.refresh(row)
+            else:
                 row.status = status
                 row.error_code = error_code
-                # Set started_at when transitioning to RUNNING
                 if status == RunStatus.RUNNING and row.started_at is None:
                     row.started_at = func.now()
-                return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
 
     async def count_active_runs(self, user_id: str) -> int:
         async with AsyncSession(self.engine) as session:
@@ -141,22 +226,23 @@ class SQLiteStore(StateStore):
             return result or 0
 
     async def append_event(self, run: Run, event_type: str, payload: dict[str, Any]) -> StoredEvent:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                next_seq = await session.scalar(
-                    select(func.coalesce(func.max(EventRow.seq), 0) + 1).where(
-                        EventRow.thread_id == run.thread_id
-                    )
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            next_seq_val = await session.scalar(
+                select(func.coalesce(func.max(EventRow.seq), 0) + 1).where(
+                    EventRow.thread_id == run.thread_id
                 )
-                row = EventRow(
-                    thread_id=run.thread_id,
-                    run_id=run.id,
-                    seq=next_seq,
-                    type=event_type,
-                    payload_json=payload,
-                )
-                session.add(row)
-                return StoredEvent(next_seq, run.thread_id, run.id, event_type, payload)
+            )
+            next_seq = next_seq_val or 0
+            row = EventRow(
+                thread_id=run.thread_id,
+                run_id=run.id,
+                seq=next_seq,
+                type=event_type,
+                payload_json=payload,
+            )
+            session.add(row)
+            return StoredEvent(next_seq, run.thread_id, run.id, event_type, payload)
 
     async def list_events(
         self, thread_id: str, after: int = 0, run_id: str | None = None, limit: int = 1000
@@ -191,43 +277,43 @@ class SQLiteStore(StateStore):
         model: str | None,
         lease: CredentialLease,
     ) -> ExecutionSession:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = ExecutionSessionRow(
-                    id=session_id,
-                    backend_ref=backend_ref,
-                    native_session_ref=native_session_ref,
-                    runner_url=runner_url,
-                    thread_id=thread_id,
-                    user_id=user_id,
-                    engine=engine,
-                    workspace_path=workspace_path,
-                    home_path=home_path,
-                    pvc_name=pvc_name,
-                    model=model,
-                    status=ExecutionSessionStatus.ACTIVE,
-                    cleaned_up=0,
-                )
-                session.add(row)
-                spec = SessionSpec(
-                    thread_id=row.thread_id,
-                    user_id=row.user_id,
-                    engine=row.engine,
-                    workspace_path=row.workspace_path,
-                    home_path=row.home_path,
-                    pvc_name=row.pvc_name,
-                    model=row.model,
-                    lease=lease,
-                    native_session_ref=row.native_session_ref,
-                )
-                return ExecutionSession(
-                    id=row.id,
-                    backend_ref=row.backend_ref,
-                    native_session_ref=row.native_session_ref,
-                    runner_url=row.runner_url,
-                    runner_token=runner_token,
-                    spec=spec,
-                )
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = ExecutionSessionRow(
+                id=session_id,
+                backend_ref=backend_ref,
+                native_session_ref=native_session_ref,
+                runner_url=runner_url,
+                thread_id=thread_id,
+                user_id=user_id,
+                engine=engine,
+                workspace_path=workspace_path,
+                home_path=home_path,
+                pvc_name=pvc_name,
+                model=model,
+                status=ExecutionSessionStatus.ACTIVE,
+                cleaned_up=0,
+            )
+            session.add(row)
+            spec = SessionSpec(
+                thread_id=row.thread_id,
+                user_id=row.user_id,
+                engine=row.engine,
+                workspace_path=row.workspace_path,
+                home_path=row.home_path,
+                pvc_name=row.pvc_name,
+                model=row.model,
+                lease=lease,
+                native_session_ref=row.native_session_ref,
+            )
+            return ExecutionSession(
+                id=row.id,
+                backend_ref=row.backend_ref,
+                native_session_ref=row.native_session_ref,
+                runner_url=row.runner_url,
+                runner_token=runner_token,
+                spec=spec,
+            )
 
     async def active_execution_sessions(self) -> list[ExecutionSession]:
         async with AsyncSession(self.engine) as session:
@@ -265,36 +351,36 @@ class SQLiteStore(StateStore):
             return sessions
 
     async def complete_execution_session(self, session_id: str, final_status: ExecutionSessionStatus) -> None:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(ExecutionSessionRow, session_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Execution session not found", 404)
-                row.status = final_status
-                row.cleaned_up = 1
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(ExecutionSessionRow, session_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Execution session not found", 404)
+            row.status = final_status
+            row.cleaned_up = 1
 
     async def create_lease(
         self, lease_id: str, provider_ref: str, endpoint: str, expires_at: datetime, thread_id: str
     ) -> None:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = CredentialLeaseRow(
-                    id=lease_id,
-                    provider_ref=provider_ref,
-                    endpoint=endpoint,
-                    expires_at=expires_at,
-                    revoked=0,
-                    thread_id=thread_id,
-                )
-                session.add(row)
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = CredentialLeaseRow(
+                id=lease_id,
+                provider_ref=provider_ref,
+                endpoint=endpoint,
+                expires_at=expires_at,
+                revoked=0,
+                thread_id=thread_id,
+            )
+            session.add(row)
 
     async def revoke_lease(self, lease_id: str) -> None:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(CredentialLeaseRow, lease_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Credential lease not found", 404)
-                row.revoked = 1
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(CredentialLeaseRow, lease_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Credential lease not found", 404)
+            row.revoked = 1
 
     async def active_leases(self) -> list[CredentialLease]:
         async with AsyncSession(self.engine) as session:
@@ -309,7 +395,7 @@ class SQLiteStore(StateStore):
                     provider_ref=row.id,
                     endpoint=row.endpoint,
                     token="",  # Empty token for recovery safety
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+                    expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
                 )
                 for row in rows
             ]
@@ -326,7 +412,7 @@ class SQLiteStore(StateStore):
                     row.status,
                     row.request_hash,
                     row.error_code,
-                    row.started_at.replace(tzinfo=timezone.utc) if row.started_at and row.started_at.tzinfo is None else row.started_at
+                    row.started_at.replace(tzinfo=UTC) if row.started_at and row.started_at.tzinfo is None else row.started_at
                 )
                 for row in rows
             ]
@@ -341,22 +427,22 @@ class SQLiteStore(StateStore):
         request: dict[str, Any],
         ttl_seconds: int,
     ) -> InterruptRecord:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                # Store naive UTC datetime in SQLite
-                expires_at = datetime.utcnow() + timedelta(seconds=ttl_seconds)
-                row = InterruptRow(
-                    id=interrupt_id,
-                    thread_id=thread_id,
-                    origin_run_id=origin_run_id,
-                    tool_call_id=tool_call_id,
-                    engine_ref=engine_ref,
-                    request_json=request,
-                    status=InterruptStatus.OPEN,
-                    expires_at=expires_at,
-                )
-                session.add(row)
-                return _interrupt_row_to_record(row)
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            # Store naive UTC datetime in SQLite
+            expires_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=ttl_seconds)
+            row = InterruptRow(
+                id=interrupt_id,
+                thread_id=thread_id,
+                origin_run_id=origin_run_id,
+                tool_call_id=tool_call_id,
+                engine_ref=engine_ref,
+                request_json=request,
+                status=InterruptStatus.OPEN,
+                expires_at=expires_at,
+            )
+            session.add(row)
+            return _interrupt_row_to_record(row)
 
     async def open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
         async with AsyncSession(self.engine) as session:
@@ -382,52 +468,54 @@ class SQLiteStore(StateStore):
         status: InterruptStatus,
         response: dict[str, Any] | None,
     ) -> None:
-        if status not in [InterruptStatus.RESOLVED, InterruptStatus.CANCELLED]:
-            raise HarnessError(
-                "INVALID_STATUS",
-                f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
-                409,
-            )
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                result = await session.execute(
-                    update(InterruptRow)
-                    .where(InterruptRow.id == interrupt_id, InterruptRow.status == InterruptStatus.OPEN)
-                    .values(status=status, response_json=response, resolution_run_id=resolution_run_id)
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            if status not in [InterruptStatus.RESOLVED, InterruptStatus.CANCELLED]:
+                raise HarnessError(
+                    "INVALID_STATUS",
+                    f"Can only resolve to {InterruptStatus.RESOLVED} or {InterruptStatus.CANCELLED}",
+                    409,
                 )
-                if result.rowcount != 1:
-                    raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
+            # Load the row first to check status and update
+            row = await session.get(InterruptRow, interrupt_id)
+            if row is None:
+                raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
+            if row.status != InterruptStatus.OPEN:
+                raise HarnessError("INTERRUPT_CONFLICT", "interrupt is already resolved or invalid", 409)
+            row.status = status
+            row.response_json = response
+            row.resolution_run_id = resolution_run_id
 
     async def _update_interrupts_with_predicate(
         self,
         select_predicate,
         update_values,
     ) -> list[InterruptRecord]:
-        """Helper for shared select-IDs -> conditional-update -> fetch pattern."""
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                # First get the IDs
-                id_result = await session.execute(select(InterruptRow.id).where(*select_predicate))
-                ids = [row[0] for row in id_result]
+        """Helper for shared select IDs -> conditional update -> fetch pattern."""
+        async with AsyncSession(self.engine) as session, session.begin():
+            # First get the IDs
+            id_result = await session.execute(select(InterruptRow.id).where(*select_predicate))
+            ids = [row[0] for row in id_result]
 
-                if not ids:
-                    return []
+            if not ids:
+                return []
 
-                # Update with the same predicate to prevent race conditions
-                await session.execute(
-                    update(InterruptRow)
-                    .where(*select_predicate, InterruptRow.id.in_(ids))
-                    .values(update_values)
-                    .execution_options(synchronize_session=False)
-                )
+            # Update with the same predicate to prevent race conditions
+            await session.execute(
+                update(InterruptRow)
+                .where(*select_predicate, InterruptRow.id.in_(ids))
+                .values(update_values)
+                .execution_options(synchronize_session=False)
+            )
 
-                # Fetch the updated records
-                result = await session.execute(select(InterruptRow).where(InterruptRow.id.in_(ids)))
-                rows = result.scalars().all()
+            # Fetch the updated records
+            result = await session.execute(select(InterruptRow).where(InterruptRow.id.in_(ids)))
+            rows = result.scalars().all()
 
-                return [_interrupt_row_to_record(row) for row in rows]
+            return [_interrupt_row_to_record(row) for row in rows]
 
     async def expire_open_interrupts(self, now: datetime) -> list[InterruptRecord]:
+        await self._verify_fencing()
         naive_now = now.replace(tzinfo=None) if now.tzinfo else now
         return await self._update_interrupts_with_predicate(
             select_predicate=(
@@ -438,6 +526,7 @@ class SQLiteStore(StateStore):
         )
 
     async def invalidate_open_interrupts(self, thread_id: str) -> list[InterruptRecord]:
+        await self._verify_fencing()
         return await self._update_interrupts_with_predicate(
             select_predicate=(
                 InterruptRow.thread_id == thread_id,
@@ -447,6 +536,7 @@ class SQLiteStore(StateStore):
         )
 
     async def invalidate_all_open_interrupts(self) -> list[InterruptRecord]:
+        await self._verify_fencing()
         return await self._update_interrupts_with_predicate(
             select_predicate=(InterruptRow.status == InterruptStatus.OPEN,),
             update_values={"status": InterruptStatus.INVALIDATED},
@@ -503,15 +593,15 @@ class SQLiteStore(StateStore):
                     provider_ref=row.id,
                     endpoint=row.endpoint,
                     token="",  # Empty token for safety
-                    expires_at=row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+                    expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at and row.expires_at.tzinfo is None else row.expires_at
                 )
                 for row in rows
             ]
 
     async def update_native_session_ref(self, session_id: str, native_session_ref: str) -> None:
-        async with AsyncSession(self.engine) as session:
-            async with session.begin():
-                row = await session.get(ExecutionSessionRow, session_id)
-                if row is None:
-                    raise HarnessError("NOT_FOUND", "Execution session not found", 404)
-                row.native_session_ref = native_session_ref
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(ExecutionSessionRow, session_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Execution session not found", 404)
+            row.native_session_ref = native_session_ref

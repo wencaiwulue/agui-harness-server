@@ -1,7 +1,8 @@
 from __future__ import annotations
+
 import asyncio
+from collections.abc import AsyncGenerator
 from contextlib import suppress
-from typing import AsyncGenerator
 
 
 async def with_sse_heartbeat(
@@ -11,13 +12,17 @@ async def with_sse_heartbeat(
     """Emit transport-only heartbeats without cancelling the pending event read."""
     source_iter = aiter(source)
     pending: asyncio.Task[bytes] | None = None
+
+    async def _anext() -> bytes:
+        return await anext(source_iter)
+
     try:
         while True:
             if pending is None:
-                pending = asyncio.create_task(anext(source_iter))
+                pending = asyncio.create_task(_anext())
             try:
                 event = await asyncio.wait_for(asyncio.shield(pending), timeout=interval)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 yield b": heartbeat\n\n"
                 continue
             except StopAsyncIteration:

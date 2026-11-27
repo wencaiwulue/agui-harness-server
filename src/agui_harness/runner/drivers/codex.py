@@ -5,13 +5,15 @@ Integrates with Codex CLI's JSON-RPC app-server protocol for AI execution.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
 import subprocess
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
-from agui_harness.domain import EngineEvent, ApprovalDecision
+from agui_harness.domain import EngineEvent
 from agui_harness.errors import HarnessError
 from agui_harness.runner.drivers.base import BaseDriver
 
@@ -86,8 +88,8 @@ class JsonRpcProcess:
                     continue
         except asyncio.CancelledError:
             pass
-        except Exception as e:
-            # Propagate errors as ENGINE_ERROR events
+        except Exception as e:  # noqa: BLE001
+            # Catch all exceptions from external SDK to ensure proper cleanup and error redaction
             await self._notification_queue.put({
                 "method": "_internal_error",
                 "params": {"error": str(e)}
@@ -170,10 +172,8 @@ class JsonRpcProcess:
         """Cancel the process and clean up."""
         if self._reader_task and not self._reader_task.done():
             self._reader_task.cancel()
-            try:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(self._reader_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
 
         if self._process:
             # Try to terminate the process group
@@ -188,7 +188,7 @@ class JsonRpcProcess:
             # Wait for it to exit
             try:
                 await asyncio.wait_for(self._process.wait(), timeout=10.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Force kill if needed
                 try:
                     if hasattr(os, "getpgid") and hasattr(os, "killpg"):
@@ -322,7 +322,7 @@ class CodexDriver(BaseDriver):
             if self.rpc:
                 async for notification in self.rpc.read_notifications():
                     await self._convert_notification(notification)
-        except Exception as error:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, asyncio.CancelledError) as error:
             await self.queue.put(EngineEvent("error", {
                 "code": "ENGINE_ERROR",
                 "message": f"Codex stream failed ({type(error).__name__})",
@@ -452,10 +452,8 @@ class CodexDriver(BaseDriver):
         # Cancel the reader task if it's running
         if self._reader_task and not self._reader_task.done():
             self._reader_task.cancel()
-            try:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(self._reader_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
 
         # Clear pending approvals
         self.pending.clear()

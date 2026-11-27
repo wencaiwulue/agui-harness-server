@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 
 import respx
 from httpx import Response
@@ -22,7 +22,7 @@ async def test_issue_and_revoke_use_scoped_virtual_key(broker):
         lease = await broker.issue(credential_scope())
         assert lease.token == "sk-limited"
         assert lease.provider_ref == "ah-run-1"
-        assert lease.expires_at > datetime.now(timezone.utc)
+        assert lease.expires_at > datetime.now(UTC)
         request_body = json.loads(respx.calls[0].request.content)
         assert request_body["key_alias"] == "ah-run-1"
         assert request_body["duration"] == "15m"

@@ -1,6 +1,6 @@
 # AG-UI Harness Server
 
-FastAPI service that exposes Claude Code and Codex through one AG-UI-over-SSE API. It provides tenant-scoped threads and runs, persisted event replay, idempotent execution, and AG-UI interrupt/resume approvals. Real harness processes run in short-lived gVisor Pods and receive scoped LiteLLM virtual keys rather than upstream keys.
+FastAPI service that exposes Claude Code and Codex through one AG-UI-over-SSE API. It provides tenant-scoped threads and runs, persisted event history, idempotent execution, and AG-UI interrupt/resume approvals. Real harness processes run in short-lived gVisor Pods and receive scoped LiteLLM virtual keys rather than upstream keys.
 
 ## Requirements
 
@@ -27,16 +27,22 @@ Configuration uses the `AH_` prefix:
 |---|---|---|
 | `AH_DATABASE_URL` | `sqlite+aiosqlite:///./harness.db` | SQLite state and event history |
 | `AH_USER_HEADER` | `X-User-ID` | Tenant identity supplied by the trusted gateway |
-| `AH_APPROVAL_TTL_SECONDS` | `900` | Approval lifetime |
-| `AH_RUN_TIMEOUT_SECONDS` | `3600` | Execution deadline |
-| `AH_SSE_HEARTBEAT_SECONDS` | `15` | Transport-only heartbeat interval |
-| `AH_PER_USER_ACTIVE_RUNS` | `2` | Active-run quota per user |
+| `AH_APPROVAL_TTL_SECONDS` | 900 | Approval lifetime |
+| `AH_RUN_TIMEOUT_SECONDS` | 3600 | Execution deadline |
+| `AH_SSE_HEARTBEAT_SECONDS` | 15 | Transport-only heartbeat interval |
+| `AH_PER_USER_ACTIVE_RUNS` | 2 | Active-run quota per user |
 | `AH_LITELLM_BASE_URL` | `http://litellm:4000` | Credential broker and model gateway |
 | `AH_LITELLM_MASTER_KEY` | required | Used only by the control plane |
 | `AH_K8S_NAMESPACE` | `default` | Namespace for Runner resources |
 | `AH_RUNNER_IMAGE` | `agui-harness-runner:local` | Runner image |
 | `AH_PVC_PREFIX` | `ah` | Per-user PVC name prefix |
 | `AH_ENGINE_MODELS` | `{"claude_code": [], "codex": []}` | Optional per-engine model allowlist |
+| `AH_ALWAYS_ON_ENABLED` | `false` | Enable Temporal-based always-on mode |
+| `AH_TEMPORAL_HOST` | `localhost:7233` | Temporal frontend host:port |
+| `AH_TEMPORAL_NAMESPACE` | `default` | Temporal namespace |
+| `AH_TEMPORAL_TASK_QUEUE` | `agui-harness` | Temporal task queue |
+| `AH_EMBEDDING_DIMENSIONS` | 1024 | Vector embedding dimensions for memory |
+| `AH_WEBHOOK_SOURCES` | `{}` | Webhook source configuration (JSON object) |
 
 The supplied `deploy/litellm-config.yaml` maps:
 - `claude-default` to `deepseek/deepseek-chat` through Anthropic `/v1/messages`.
@@ -106,6 +112,244 @@ curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
   -H 'X-User-ID: alice'
 ```
 
+## High-Availability (HA) Deployment
+
+This section describes the production HA deployment using Temporal for workflow orchestration and CloudNativePG for PostgreSQL with synchronous replication.
+
+### HA Guarantees
+
+- **RTO ≤ 60s**: Recovery Time Objective - system recovers from worker/pod failure within 60 seconds
+- **RPO = 0**: Recovery Point Objective - no data loss when a synchronous replica is healthy
+- **EXECUTION_UNKNOWN Semantics**: When execution outcome is uncertain, system returns EXECUTION_UNKNOWN rather than auto-replaying with uncertain effects
+
+### Installation Order
+
+1. Install CloudNativePG operator
+2. Deploy PostgreSQL cluster with synchronous replication
+3. Install Temporal operator or Helm chart
+4. Deploy Temporal cluster configured with PostgreSQL persistence
+5. Create required secrets
+6. Deploy AG UI harness worker and control plane
+
+### Step-by-Step Installation
+
+#### 1. Create Required Secrets
+
+```bash
+# PostgreSQL credentials (for AG UI and Temporal)
+kubectl create secret generic agui-postgres-credentials \
+  --from-literal=username=agui \
+  --from-literal=password=change-me-please \
+  --from-literal=database-url='postgresql+psycopg://agui:change-me-please@agui-postgres-rw:5432/agui_harness?sslmode=require'
+
+# CNPG superuser (separate from the application owner)
+kubectl create secret generic agui-postgres-superuser \
+  --from-literal=username=postgres \
+  --from-literal=password=change-me-please
+
+# LiteLLM master key
+kubectl create secret generic agui-litellm-credentials \
+  --from-literal=master-key=change-me-too
+```
+
+#### 2. Deploy CloudNativePG Cluster
+
+```bash
+# Install CloudNativePG operator first
+kubectl apply --server-side --force-conflicts -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
+
+# Wait for operator to be ready
+kubectl wait --for=condition=available --timeout=120s deployment/cnpg-controller-manager -n cnpg-system
+
+# Deploy the AG UI PostgreSQL cluster
+kubectl apply -f deploy/cloudnativepg.yaml
+
+# Wait for cluster to be ready
+kubectl wait --for=condition=ready --timeout=300s cluster/agui-postgres
+```
+
+**TLS & Infrastructure Encryption Assumptions**:
+- CloudNativePG enables TLS by default for client-server communication within the cluster
+- PostgreSQL uses certificate authentication between primary and replicas
+- Secrets are protected by Kubernetes RBAC
+- Data-at-rest encryption depends on the underlying storage class (configure separately)
+- All inter-service communication within the cluster uses NetworkPolicy restrictions
+
+**Synchronous Replication**:
+- `method: any` - A transaction is considered committed if it's written to the primary and at least one replica
+- `number: 1` - Wait for one synchronous replica
+- `dataDurability: required` - Pauses writes if no synchronous replica is available
+
+#### 3. Deploy Temporal
+
+Option A: Use the provided render script to generate from Helm chart:
+
+```bash
+cd deploy
+./render-temporal.sh
+kubectl apply -f temporal.yaml
+```
+
+Option B: Use Helm directly:
+
+```bash
+helm repo add temporal https://go.temporal.io/helm-charts
+helm repo update
+helm install temporal temporal/temporal \
+  --version 0.41.0 \
+  --values deploy/temporal-values.yaml \
+  --namespace default
+```
+
+**Temporal Configuration**:
+- Temporal server 1.29.1
+- Frontend, History, Matching, and Worker services each with 2+ replicas
+- Pod anti-affinity configured for availability across nodes
+- Web UI disabled (not required for production)
+- Uses external PostgreSQL (CNPG) for default and visibility stores
+- Schema management jobs run automatically
+
+#### 4. Deploy AG UI Harness HA Mode
+
+The HA deployment is automatically included in `deploy/temporal.yaml` by the render script, which appends `deploy/agui-ha.yaml` to the Helm output:
+
+```bash
+# Verify dry-run first
+kubectl apply --dry-run=client -f deploy/temporal.yaml
+
+# Apply the full deployment
+kubectl apply -f deploy/temporal.yaml
+```
+
+This deploys:
+- `agui-harness-worker` (2 replicas): Temporal worker that executes workflows and activities
+- `agui-harness-control` (2 replicas): API control plane that accepts requests and dispatches to Temporal
+
+Both deployments use pod anti-affinity to ensure replicas are scheduled on different nodes.
+
+### SQLite to PostgreSQL Migration
+
+To migrate from an existing SQLite database to PostgreSQL:
+
+```bash
+# Create the migration script if needed
+.venv/bin/python scripts/migrate_sqlite_to_postgres.py \
+  --sqlite-path ./harness.db \
+  --postgres-url "postgresql+psycopg://agui:password@agui-postgres-rw:5432/agui_harness"
+```
+
+**Verify Migration**:
+
+```sql
+-- After migration, verify counts and max sequence numbers
+SELECT
+  (SELECT COUNT(*) FROM threads) as thread_count,
+  (SELECT COUNT(*) FROM runs) as run_count,
+  (SELECT COUNT(*) FROM events) as event_count,
+  (SELECT COUNT(*) FROM interrupts) as interrupt_count,
+  (SELECT COUNT(*) FROM execution_sessions) as session_count,
+  (SELECT COUNT(*) FROM credential_leases) as lease_count,
+  (SELECT MAX(seq) FROM events) as max_event_seq;
+```
+
+### Feature Flags
+
+- `AH_ALWAYS_ON_ENABLED=true`: Enables the Temporal-based always-on HA mode
+  - When enabled, workflows handle execution rather than the in-memory driver
+  - When disabled, falls back to the original single-node behavior
+
+### Webhook Source Configuration
+
+Webhook ingest uses source + source_event_id uniqueness for idempotency. Configure webhook sources via `AH_WEBHOOK_SOURCES` (JSON object):
+
+```json
+{
+  "my_source": {
+    "token_hash": "sha256_hex_of_bearer_token",
+    "user_id": "user_id_to_associate_with_webhooks",
+    "thread_id": "thread_id_to_use_for_webhook_initiated_runs"
+  }
+}
+```
+
+Configure the webhook sender to include:
+- `source`: Identifier for the sending system (must match a key in `AH_WEBHOOK_SOURCES`, e.g., "github", "slack", "cron")
+- `source_event_id`: Deterministic, unique ID for the event (e.g., GitHub delivery GUID, cron timestamp)
+
+**Never store raw bearer tokens in configuration** — only store SHA-256 hex hashes of tokens. Use `agui_harness.store.webhook_sources.token_hash()` to generate a valid hash:
+
+```python
+from agui_harness.store.webhook_sources import token_hash
+print(token_hash("my_actual_bearer_token"))
+```
+
+### Follow-up & Cron Behavior
+
+- **Follow-up Timers**: Use HTTP API with `event_type="followup"` and `run_at="2026-11-20T03:00:00Z"` (UTC only, must be future)
+- **Cron Schedules**: Use the CronWorkflow that publishes inbox events at 03:00 UTC daily
+- **Daily Memory Curation**: Runs automatically at 03:00 UTC for users with existing threads or memory documents
+
+### Memory Model
+
+- Embedding dimensions: 1024 (configurable via `AH_EMBEDDING_DIMENSIONS`)
+- Daily curation at 03:00 UTC
+- Memory documents are stored in PostgreSQL with pgvector for similarity search
+- Curation workflow consolidates recent messages without losing historical context
+
+## HA Smoke Test
+
+The `ha_smoke.py` script provides fault-injection testing for the HA deployment.
+
+### Running HA Smoke Tests
+
+```bash
+# Environment configuration
+export AH_TEST_BASE_URL="http://localhost:8000"
+export AH_TEST_NAMESPACE="default"
+export AH_TEST_RECOVERY_TIMEOUT="60"
+
+# Basic run (requires running cluster)
+.venv/bin/python scripts/ha_smoke.py
+
+# With CNPG failover test
+.venv/bin/python scripts/ha_smoke.py --cnpg-failover
+
+# Run only specific scenarios
+.venv/bin/python scripts/ha_smoke.py --scenario timer --scenario loss
+```
+
+### Scenarios
+
+1. **Timer/event recovery after worker deletion**:
+   - Start a normal run and schedule a followup timer
+   - Delete ALL agui-harness-worker pods before the followup fires
+   - Reconnect and poll until the followup finishes within 60s
+   - Assert exactly one RUN_STARTED/execution for that followup
+   - Verify successful outcome (no duplicate executions)
+
+2. **Active RUN_STARTED worker loss**:
+   - Start a fresh AG UI run
+   - Delete ALL workers exactly when RUN_STARTED is observed
+   - Require terminal RUN_ERROR with error_code EXECUTION_UNKNOWN within 60s
+   - Success outcome, replay, missing deletion, timeout, or duplicate RUN_STARTED fails the test
+   - EXECUTION_UNKNOWN means the system cannot confirm whether execution happened or not, and will NOT auto-replay
+
+3. **CNPG primary failover** (Optional):
+   - First commit a fact (create a thread/run with events)
+   - Trigger failover (promote replica or delete primary)
+   - Wait for both instances to be ready
+   - Verify the committed event is still replayable (RPO=0 verification)
+   - When disabled, marked as skipped with clear note in results
+   - RPO=0 means NO data loss - everything committed before failover must be visible after
+
+### JSON Output
+
+The script outputs a JSON summary with:
+- Overall pass/fail status
+- Per-scenario results
+- Timing information
+- Recovery details (no secrets included)
+
 ## Security and lifecycle
 
 - Every thread, event, workspace, approval, and execution lookup is authorized against the configured user header. Do not expose this header directly to untrusted clients without a trusted identity gateway.
@@ -138,7 +382,7 @@ Useful options:
 ```bash
 # Reuse prebuilt images and a cached tarball; preserve the cluster and namespace.
 KEEP_KIND=1 SKIP_IMAGE_BUILD=1 \
-GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zstd" \
+GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zst" \
   scripts/kind_e2e.sh
 ```
 
@@ -147,7 +391,7 @@ GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zstd" \
 Verified in this worktree:
 - 190 fake-driven tests passed.
 - The clean kind + gVisor smoke passed for both `claude_code` and `codex`, including approval resume, and passed again after review fixes.
-- Claude live smoke returned `{"engine": "claude_code", "threadId": "live-54bea2b2-b2ed-40a7-9f4e-9c5857a4a240", "status": "ok"}`.
+- Claude live smoke returned `{"engine": "claude_code", "threadId": "live-54bea2b2-b2ed-40a7-9f4e-9c58574a4a24", "status": "ok"}`.
 - Codex live smoke returned `{"engine": "codex", "threadId": "live-ba1fb0b2-97f0-4532-8fb7-7c159f0edb8b", "status": "ok"}`.
 
 ## Live upstream smoke
@@ -174,7 +418,7 @@ Live verification requires a running LiteLLM with authorized Bailian/DeepSeek ro
 
 A passing run prints `{"engine": "...", "threadId": "...", "status": "ok"}`, verifies the tool result and event replay, checks that the file contains exactly `ok`, and removes the file.
 
-Live verification used the existing Claude Code-compatible `ANTHROPIC_AUTH_TOKEN` configuration and the Ark `kimi-k3-1-pro-261024` model through a real LiteLLM proxy and temporary PostgreSQL instance. It validates real upstream streaming and tool/approval compatibility; it is not a DeepSeek or Bailian-specific certification. No credential values are stored in this repository.
+Live verification used the existing Claude Code-compatible `ANTHROPIC_AUTH_TOKEN` configuration and the Ark `kimi-k3-1-pro-261024` model through a real LiteLLM proxy and temporary PostgreSQL instance. It validates real upstream streaming and tool/approval compatibility; it's not a DeepSeek or Bailian-specific certification. No credential values are stored in this repository.
 
 ## Recovery semantics
 
@@ -193,5 +437,25 @@ Live verification used the existing Claude Code-compatible `ANTHROPIC_AUTH_TOKEN
 .venv/bin/python -m ruff check src tests scripts
 .venv/bin/python -m mypy src
 ```
+
+### Static HA Tests
+
+The HA deployment static tests verify manifest configuration without requiring a live cluster:
+
+```bash
+# Run HA-specific tests
+.venv/bin/python -m pytest tests/integration/test_ha_recovery.py -v
+
+# Run all tests except e2e
+.venv/bin/python -m pytest -q -k "not e2e"
+```
+
+These verify:
+- Temporal uses official Helm chart pattern, not auto-setup
+- All Temporal components have 2+ replicas with pod anti-affinity
+- CNPG has synchronous replication correctly configured
+- NetworkPolicies maintain default-deny posture
+- All secrets are referenced, not inlined
+- agui-harness-worker and control-plane have correct configuration
 
 Ruff and mypy currently report existing and newly identified style/typing debt; they are not claimed as passing. Real upstream compatibility must be established with the live smoke commands above before release.

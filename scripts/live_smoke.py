@@ -35,8 +35,7 @@ def main():
         payload["forwardedProps"]["model"] = args.model
     with httpx.Client(trust_env=False) as client:
         all_events = []
-        approval_count = 0
-        for _ in range(8):
+        for approval_count in range(8):
             result = run(client, args.base_url, headers, payload)
             all_events.extend(result)
             interrupt = next((item for event in result for item in event.get("outcome", {}).get("interrupts", [])), None)
@@ -46,7 +45,6 @@ def main():
                 if result[-1]["type"] != "RUN_FINISHED":
                     raise SystemExit("run did not finish")
                 break
-            approval_count += 1
             payload = {"threadId": thread_id, "runId": f"run-{uuid.uuid4()}", "messages": [], "forwardedProps": {}, "resume": [{"interruptId": interrupt["id"], "status": "resolved", "payload": {"approved": True}}]}
         else:
             raise SystemExit("too many approval rounds")

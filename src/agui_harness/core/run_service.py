@@ -1,29 +1,35 @@
 from __future__ import annotations
+
 import asyncio
-from typing import Any, AsyncIterator
-from agui_harness.domain import (
-    Run,
-    Thread,
-    RunStatus,
-    RunKind,
-    Engine,
-    StartRunCommand,
-    CredentialLease,
-    SessionSpec,
-    EngineEvent,
-    StoredEvent,
-    ExecutionSession,
-    ApprovalDecision,
-    InterruptStatus,
-)
-from agui_harness.ports.store import StateStore
-from agui_harness.ports.execution import ExecutionBackend
-from agui_harness.ports.credentials import CredentialBroker
-from agui_harness.ports.workspace import WorkspaceProvider
-from agui_harness.errors import HarnessError
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
+
 from agui_harness.agui.events import AguiMapper
 from agui_harness.agui.sse import EventStreamer
 from agui_harness.config import Settings
+from agui_harness.domain import (
+    ApprovalDecision,
+    CredentialLease,
+    Engine,
+    EngineEvent,
+    ExecutionSession,
+    ExecutionSessionStatus,
+    Run,
+    RunKind,
+    RunStatus,
+    SessionSpec,
+    StartRunCommand,
+    StoredEvent,
+    Thread,
+)
+from agui_harness.errors import HarnessError
+from agui_harness.ports.credentials import CredentialBroker
+from agui_harness.ports.execution import ExecutionBackend
+from agui_harness.ports.store import StateStore
+from agui_harness.ports.workspace import WorkspaceProvider
 
 
 class RunService:
@@ -40,7 +46,7 @@ class RunService:
         self.credentials = credentials
         self.workspace_provider = workspace_provider
         self.settings = settings
-        self.execution_for: dict[str, ExecutionSession] = {}  # thread_id -> session for approval pending runs
+        self.execution_for: dict[str, ExecutionSession] = {}  # thread_id -> active or approval-pending session
         self.execution_origin: dict[str, str] = {}
         self.start_lock = asyncio.Lock()
 
@@ -183,16 +189,14 @@ class RunService:
                 thread.model,
                 lease,
             )
-        except Exception as error:
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError, HarnessError) as error:
             if session is not None:
-                try:
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError, HarnessError):
                     await self.execution.close(session)
-                except Exception:
-                    pass
             if lease is not None:
                 try:
                     await self.credentials.revoke(lease)
-                except Exception:
+                except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError, HarnessError):
                     pass
                 else:
                     await self.store.revoke_lease(lease.provider_ref)
@@ -209,13 +213,30 @@ class RunService:
 
     async def _drive(self, run: Run, session: ExecutionSession, command: StartRunCommand, lease: CredentialLease) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
+        self.execution_for[run.thread_id] = session
         cleanup = True
         saw_terminal = False
         terminal_error: EngineEvent | None = None
         try:
-            await self.store.set_run_status(run.id, RunStatus.RUNNING)
+            await self.store.set_run_status(run.id, RunStatus.RUNNING, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.start_run(session, command):
+                # Check if run was already cancelled - if so, stop processing
+                current_run = await self.store.get_run(run.id)
+                if current_run and current_run.status == RunStatus.CANCELLED:
+                    # Already cancelled - emit one RUN_FINISHED with cancelled outcome and stop
+                    await self.store.append_event(
+                        run,
+                        "RUN_FINISHED",
+                        {
+                            "type": "RUN_FINISHED",
+                            "threadId": run.thread_id,
+                            "runId": run.id,
+                            "outcome": {"type": "cancelled"}
+                        }
+                    )
+                    return
+
                 if engine_event.kind in {"completed", "error"}:
                     saw_terminal = True
                     terminal_error = engine_event if engine_event.kind == "error" else None
@@ -254,6 +275,13 @@ class RunService:
                         await self.store.update_native_session_ref(session.id, native_ref)
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
+
+            # After stream ends, check if run was cancelled
+            current_run = await self.store.get_run(run.id)
+            if current_run and current_run.status == RunStatus.CANCELLED:
+                # Already cancelled - don't overwrite status
+                return
+
             if cleanup and not saw_terminal:
                 raise HarnessError("INCOMPLETE_EXECUTION", "Engine stream ended without a terminal event", 500)
             if terminal_error is not None:
@@ -261,36 +289,120 @@ class RunService:
                     run.id,
                     RunStatus.FAILED,
                     terminal_error.payload.get("code", "ENGINE_ERROR"),
+                    preserve_cancelled=True,
                 )
             else:
                 status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
-                await self.store.set_run_status(run.id, status)
+                await self.store.set_run_status(run.id, status, preserve_cancelled=True)
         except HarnessError as error:
-            await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
-            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except Exception:
-            # Catch non-HarnessError exceptions
-            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
-            await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
+            # Check if already cancelled before setting FAILED
+            current_run = await self.store.get_run(run.id)
+            if not current_run or current_run.status != RunStatus.CANCELLED:
+                await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
+                await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+            # Check if already cancelled before setting FAILED
+            current_run = await self.store.get_run(run.id)
+            if not current_run or current_run.status != RunStatus.CANCELLED:
+                # Catch non-HarnessError exceptions
+                await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR", preserve_cancelled=True)
+                await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:
             if cleanup:
                 await self.execution.close(session)
                 await self.credentials.revoke(lease)
-                await self.store.revoke_lease(lease.provider_ref)
+                try:
+                    await self.store.revoke_lease(lease.provider_ref)
+                except HarnessError as error:
+                    if error.code != "NOT_FOUND":
+                        raise
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
                     self.execution_origin.pop(run.thread_id, None)
+
+    async def handle_orphan_run(self, run_id: str, user_id: str) -> Run | None:
+        """Handle an orphan active run from a previous worker.
+
+        If the run is already terminal, returns it without changes.
+        If it's QUEUED/RUNNING, marks it FAILED with EXECUTION_UNKNOWN
+        and cleans up resources.
+
+        Args:
+            run_id: The run ID to check
+            user_id: The user ID (for cleanup)
+
+        Returns:
+            The final state of the run, or None if the run doesn't exist
+        """
+        existing_run = await self.store.get_run(run_id)
+        if existing_run is None:
+            return None
+
+        # If already terminal, return it
+        if existing_run.status in (
+            RunStatus.SUCCEEDED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+            RunStatus.INTERRUPTED,
+        ):
+            return existing_run
+
+        # Best-effort cleanup: revoke leases and close sessions
+        try:
+            active_sessions = await self.store.active_execution_sessions_for_thread(
+                existing_run.thread_id
+            )
+            for session in active_sessions:
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+                    await self.execution.close(session)
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+                    await self.store.complete_execution_session(
+                        session.id, ExecutionSessionStatus.FAILED
+                    )
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+            pass
+
+        try:
+            active_leases = await self.store.active_leases_for_thread(
+                existing_run.thread_id
+            )
+            for lease in active_leases:
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+                    await self.credentials.revoke(lease)
+                with contextlib.suppress(SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+                    await self.store.revoke_lease(lease.provider_ref)
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+            pass
+
+        # Mark the run as failed with EXECUTION_UNKNOWN
+        updated_run = await self.store.set_run_status(
+            run_id, RunStatus.FAILED, "EXECUTION_UNKNOWN"
+        )
+
+        # Record the error event
+        await self.store.append_event(
+            updated_run,
+            "RUN_ERROR",
+            {
+                "type": "RUN_ERROR",
+                "code": "EXECUTION_UNKNOWN",
+                "message": "Previous execution state unknown after worker failure",
+            },
+        )
+
+        return updated_run
 
     def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
         asyncio.create_task(self._drive_resume(run, session, decisions, origin_run_id))
 
     async def _drive_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
+        self.execution_for[run.thread_id] = session
         cleanup = True
         saw_terminal = False
         terminal_error: EngineEvent | None = None
         try:
-            await self.store.set_run_status(run.id, RunStatus.RUNNING)
+            await self.store.set_run_status(run.id, RunStatus.RUNNING, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.resume_run(session, origin_run_id, decisions):
                 if engine_event.kind in {"completed", "error"}:
@@ -321,15 +433,16 @@ class RunService:
                     run.id,
                     RunStatus.FAILED,
                     terminal_error.payload.get("code", "ENGINE_ERROR"),
+                    preserve_cancelled=True,
                 )
             else:
                 status = RunStatus.INTERRUPTED if not cleanup else RunStatus.SUCCEEDED
-                await self.store.set_run_status(run.id, status)
+                await self.store.set_run_status(run.id, status, preserve_cancelled=True)
         except HarnessError as error:
-            await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
+            await self.store.set_run_status(run.id, RunStatus.FAILED, error.code, preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": error.code, "message": error.message})
-        except Exception:
-            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR")
+        except (SQLAlchemyError, OSError, ValueError, TypeError, AttributeError, LookupError):
+            await self.store.set_run_status(run.id, RunStatus.FAILED, "INTERNAL_ERROR", preserve_cancelled=True)
             await self.store.append_event(run, "RUN_ERROR", {"type": "RUN_ERROR", "code": "INTERNAL_ERROR", "message": "An internal error occurred"})
         finally:
             if cleanup:

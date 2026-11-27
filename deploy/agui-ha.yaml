@@ -1,0 +1,438 @@
+# ============================================================
+# AG UI Harness - HA Overlay
+# ============================================================
+# This file contains AG UI specific HA resources that are
+# appended to the rendered Temporal Helm chart output.
+#
+# Requirements met:
+# - 2 replicas for worker and control plane
+# - Pod anti-affinity
+# - Uses existing secrets, no plaintext real keys
+# - Always-on enabled in HA overlay
+#
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agui-harness-worker
+  labels:
+    app: agui-harness-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: agui-harness-worker
+  template:
+    metadata:
+      labels:
+        app: agui-harness-worker
+    spec:
+      serviceAccountName: agui-harness-control
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: agui-harness-worker
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: worker
+          image: agui-harness-runner:local
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "agui_harness.temporal.worker"]
+          env:
+            - name: AH_TEMPORAL_HOST
+              value: temporal-frontend:7233
+            - name: AH_TEMPORAL_NAMESPACE
+              value: default
+            - name: AH_TEMPORAL_TASK_QUEUE
+              value: agui-harness
+            - name: AH_ALWAYS_ON_ENABLED
+              value: "true"
+            - name: AH_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agui-postgres-credentials
+                  key: database-url
+            - name: AH_LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agui-litellm-credentials
+                  key: master-key
+            - name: AH_LITELLM_BASE_URL
+              value: http://litellm:4000
+            - name: AH_EMBEDDING_DIMENSIONS
+              value: "1024"
+            - name: AH_PVC_PREFIX
+              value: ah-user
+            - name: AH_RUNNER_IMAGE
+              value: agui-harness-runner:local
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          livenessProbe:
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 10
+            exec:
+              command: ["python", "-c", "import sys; from agui_harness.temporal.worker import registered_workflows; print('ok')"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agui-harness-control
+  labels:
+    app: agui-harness-control
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: agui-harness-control
+  template:
+    metadata:
+      labels:
+        app: agui-harness-control
+    spec:
+      serviceAccountName: agui-harness-control
+      automountServiceAccountToken: true
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: agui-harness-control
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: control
+          image: agui-harness-control:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: AH_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agui-postgres-credentials
+                  key: database-url
+            - name: AH_LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agui-litellm-credentials
+                  key: master-key
+            - name: AH_LITELLM_BASE_URL
+              value: http://litellm:4000
+            - name: AH_RUNNER_IMAGE
+              value: agui-harness-runner:local
+            - name: AH_PVC_PREFIX
+              value: ah-user
+            - name: AH_RUNTIME_CLASS_NAME
+              value: gvisor
+            - name: AH_ENGINE_MODELS
+              value: '{"claude_code":["claude-default"],"codex":["codex-default"]}'
+            - name: AH_TEMPORAL_HOST
+              value: temporal-frontend:7233
+            - name: AH_TEMPORAL_NAMESPACE
+              value: default
+            - name: AH_TEMPORAL_TASK_QUEUE
+              value: agui-harness
+            - name: AH_ALWAYS_ON_ENABLED
+              value: "true"
+            - name: AH_EMBEDDING_DIMENSIONS
+              value: "1024"
+            - name: AH_K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - containerPort: 8000
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+---
+# ============================================================
+# Network Policies for Temporal and CNPG
+# ============================================================
+# Requirements met:
+# - Maintain default deny
+# - No 0.0.0.0/0 for Kubernetes API
+# - Allow necessary traffic between components
+#
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-postgres-allow
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: agui-postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+      - podSelector:
+          matchLabels:
+            app: agui-harness-worker
+      - podSelector:
+          matchLabels:
+            app: agui-harness-control
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-temporal-allow
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: temporal
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            app: agui-harness-worker
+      - podSelector:
+          matchLabels:
+            app: agui-harness-control
+      ports:
+        - port: 7233
+          protocol: TCP
+    - from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+  egress:
+    - to:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+    - to:
+      - podSelector:
+          matchLabels:
+            cnpg.io/cluster: agui-postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-worker-allow
+spec:
+  podSelector:
+    matchLabels:
+      app: agui-harness-worker
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: frontend
+      ports:
+        - port: 7233
+          protocol: TCP
+    - to:
+      - podSelector:
+          matchLabels:
+            cnpg.io/cluster: agui-postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+      - podSelector:
+          matchLabels:
+            app: litellm
+      ports:
+        - port: 4000
+          protocol: TCP
+        - port: 8000
+          protocol: TCP
+    - to:
+      - podSelector:
+          matchLabels:
+            app: agui-harness-runner
+      ports:
+        - port: 8080
+          protocol: TCP
+    - to:
+      - ipBlock: {cidr: 10.0.0.0/8}
+      - ipBlock: {cidr: 172.16.0.0/12}
+      - ipBlock: {cidr: 192.168.0.0/16}
+      - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agui-control-allow
+spec:
+  podSelector:
+    matchLabels:
+      app: agui-harness-control
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            app: auth-gateway
+      ports:
+        - port: 8000
+          protocol: TCP
+  egress:
+    - to:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/component: frontend
+      ports:
+        - port: 7233
+          protocol: TCP
+    - to:
+      - podSelector:
+          matchLabels:
+            cnpg.io/cluster: agui-postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+      - podSelector:
+          matchLabels:
+            app: litellm
+      ports:
+        - port: 4000
+          protocol: TCP
+    - to:
+      - podSelector:
+          matchLabels:
+            app: agui-harness-runner
+    - to:
+      - ipBlock: {cidr: 10.0.0.0/8}
+      - ipBlock: {cidr: 172.16.0.0/12}
+      - ipBlock: {cidr: 192.168.0.0/16}
+      - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# Idempotent Temporal namespace bootstrap job
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: temporal-namespace-bootstrap
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: temporal-namespace-bootstrap
+        app.kubernetes.io/name: temporal
+        app.kubernetes.io/component: frontend
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: bootstrap
+          image: temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              # Wait for Temporal frontend to be ready - BOUNDED RETRIES (30 attempts, 2s apart = ~60s)
+              FRONTEND_READY=0
+              for i in $(seq 1 30); do
+                if tctl --address temporal-frontend:7233 namespace list 2>/dev/null; then
+                  FRONTEND_READY=1
+                  break
+                fi
+                echo "Waiting for Temporal frontend ($i/30)..."
+                sleep 2
+              done
+
+              if [ "$FRONTEND_READY" -ne 1 ]; then
+                echo "ERROR: Temporal frontend unreachable after 30 attempts (60s)"
+                exit 1
+              fi
+
+              # Create namespace if it doesn't exist
+              if tctl --address temporal-frontend:7233 namespace describe default 2>/dev/null; then
+                echo "Namespace 'default' already exists"
+                exit 0
+              fi
+
+              echo "Creating namespace 'default'..."
+              tctl --address temporal-frontend:7233 namespace register default --retention 30d
+              echo "Namespace 'default' created successfully"

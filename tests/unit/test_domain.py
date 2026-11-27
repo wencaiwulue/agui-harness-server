@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from agui_harness.domain import Engine, EngineEvent, RunStatus
 
 
@@ -8,7 +9,7 @@ def test_domain_contract_is_stable():
     assert RunStatus.INTERRUPTED.value == "interrupted"
     event = EngineEvent(
         kind="text_delta",
-        payload={"text": "hello", "at": datetime.now(timezone.utc)},
+        payload={"text": "hello", "at": datetime.now(UTC)},
     )
     assert event.kind == "text_delta"
     assert event.payload["text"] == "hello"

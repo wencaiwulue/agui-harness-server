@@ -1,6 +1,8 @@
-import pytest
 import asyncio
-from agui_harness.domain import RunStatus, EngineEvent
+
+import pytest
+
+from agui_harness.domain import EngineEvent, RunStatus
 
 
 @pytest.mark.asyncio
@@ -24,8 +26,8 @@ async def test_idempotency_same_hash_returns_existing_run(run_service):
 
 @pytest.mark.asyncio
 async def test_idempotency_different_hash_raises_409(run_service):
-    from tests.factories import normal_request
     from agui_harness.errors import HarnessError
+    from tests.factories import normal_request
     await run_service.start_prompt(user_id="alice", request=normal_request(), request_hash="h1")
     with pytest.raises(HarnessError) as excinfo:
         await run_service.start_prompt(user_id="alice", request=normal_request(), request_hash="h2")
@@ -34,8 +36,8 @@ async def test_idempotency_different_hash_raises_409(run_service):
 
 @pytest.mark.asyncio
 async def test_stream_requires_ownership(run_service):
-    from tests.factories import normal_request
     from agui_harness.errors import HarnessError
+    from tests.factories import normal_request
     run = await run_service.start_prompt(user_id="alice", request=normal_request(), request_hash="h1")
     with pytest.raises(HarnessError) as excinfo:
         async for _ in run_service.stream(run, "bob"):
@@ -58,8 +60,8 @@ async def test_duplicate_idempotency_returns_same_run(run_service, store):
 
 @pytest.mark.asyncio
 async def test_concurrent_quota_enforces_limit(run_service, settings):
-    from tests.factories import normal_request
     from agui_harness.errors import HarnessError
+    from tests.factories import normal_request
 
     # Override settings to allow 2 runs
     settings.per_user_active_runs = 2
@@ -86,8 +88,8 @@ async def test_concurrent_quota_enforces_limit(run_service, settings):
 
 @pytest.mark.asyncio
 async def test_engine_mismatch_on_existing_thread_raises_409(run_service, store):
-    from tests.factories import normal_request
     from agui_harness.errors import HarnessError
+    from tests.factories import normal_request
 
     # First request with claude_code
     req1 = normal_request()
@@ -105,8 +107,8 @@ async def test_engine_mismatch_on_existing_thread_raises_409(run_service, store)
 
 @pytest.mark.asyncio
 async def test_model_validation_uses_allowlist(run_service, settings):
-    from tests.factories import normal_request
     from agui_harness.errors import HarnessError
+    from tests.factories import normal_request
 
     # Set engine_models allowlist
     settings.engine_models = {"claude_code": ["claude-3-opus", "claude-3-sonnet"], "codex": []}
@@ -177,6 +179,29 @@ async def test_provisioning_exception_records_error_and_revokes_lease(
 
 
 @pytest.mark.asyncio
+async def test_provisioning_harness_error_preserves_safe_code_and_message(
+    run_service, fake_credentials, store
+):
+    from agui_harness.errors import HarnessError
+    from tests.factories import normal_request
+
+    async def fail_issue(scope):
+        raise HarnessError("CREDENTIALS_UNAVAILABLE", "No credentials available", 500)
+
+    fake_credentials.issue = fail_issue
+    run = await run_service.start_prompt("alice", normal_request(), "h1")
+    await asyncio.sleep(0.1)
+
+    failed = await store.get_run(run.id)
+    assert failed.status == RunStatus.FAILED
+    assert failed.error_code == "CREDENTIALS_UNAVAILABLE"
+    events = await store.list_events(run.thread_id, run_id=run.id)
+    error = next(event for event in events if event.type == "RUN_ERROR")
+    assert error.payload["code"] == "CREDENTIALS_UNAVAILABLE"
+    assert error.payload["message"] == "No credentials available"
+
+
+@pytest.mark.asyncio
 async def test_missing_terminal_engine_event_is_not_a_success(run_service, fake_execution, store):
     from tests.factories import normal_request
 
@@ -193,8 +218,8 @@ async def test_missing_terminal_engine_event_is_not_a_success(run_service, fake_
 
 @pytest.mark.asyncio
 async def test_native_session_ref_updated_and_persisted(run_service, fake_execution, store):
-    from tests.factories import normal_request
     from agui_harness.domain import EngineEvent
+    from tests.factories import normal_request
 
     # Update fake_execution to emit session_ref event
     fake_execution.events = [

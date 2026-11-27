@@ -1,15 +1,21 @@
-import pytest
 import json
-import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
+import pytest
 from fastapi.testclient import TestClient
-from tests.factories import post_run, get_events, event_sequences, partial_resume, normal_request, approval_request
-from agui_harness.testing.fakes import FakeExecutionBackend
-from agui_harness.domain import EngineEvent, Capability
-from agui_harness.config import Settings
-from agui_harness.core.run_service import RunService
-from agui_harness.core.approval_service import ApprovalService
+
 from agui_harness.api.app import create_app
+from agui_harness.config import Settings
+from agui_harness.core.approval_service import ApprovalService
+from agui_harness.core.run_service import RunService
+from agui_harness.domain import EngineEvent
+from agui_harness.testing.fakes import FakeExecutionBackend
+from tests.factories import (
+    event_sequences,
+    get_events,
+    partial_resume,
+    post_run,
+)
 
 
 class AlternateBackend(FakeExecutionBackend):
@@ -17,7 +23,6 @@ class AlternateBackend(FakeExecutionBackend):
         super().__init__()
 
     # Just use the parent capabilities() implementation that sets capabilities_called
-    pass
 
 
 @pytest.fixture
@@ -27,9 +32,9 @@ def alternate_execution():
 
 @pytest.fixture
 def alternate_client(store, alternate_execution, fake_credentials, workspace_provider, settings):
-    from agui_harness.core.run_service import RunService
-    from agui_harness.core.approval_service import ApprovalService
     from agui_harness.api.app import create_app
+    from agui_harness.core.approval_service import ApprovalService
+    from agui_harness.core.run_service import RunService
 
     run_service = RunService(
         store=store,
@@ -92,7 +97,7 @@ def test_multiturn_uses_native_session_reference(client, fake_execution, store):
 
     # Check that we have at least one session stored
     assert len(fake_execution.sessions) >= 1
-    session1 = fake_execution.sessions[0]
+    _session1 = fake_execution.sessions[0]
 
     # Check that the native session ref was set by the event
     # The session in memory should have the native_ref from the session_ref event
@@ -160,21 +165,21 @@ def test_partial_resume_does_not_start_execution(client, fake_execution):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
-    starts_before = fake_execution.start_calls
+    _starts_before = fake_execution.start_calls
 
     # Try partial resume using the provided helper (empty resume list)
     resume_payload = partial_resume()
     resume_payload["threadId"] = "approval-thread"
     resume_payload["runId"] = "partial-resume-1"
 
-    response = client.post(
+    client.post(
         "/v1/agui/runs",
         headers={"X-User-ID": "alice"},
         json=resume_payload
     )
 
     # The key is: no new execution should have started
-    assert fake_execution.start_calls == starts_before
+    assert fake_execution.start_calls == _starts_before
 
 
 def test_alternate_backend_uses_identical_public_contract(alternate_client, alternate_execution, store):
@@ -217,7 +222,8 @@ def test_allow_decision_resumes_and_completes(client, fake_execution, store):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
-    starts_before = fake_execution.start_calls
+    # Track start calls before resume
+    _starts_before = fake_execution.start_calls
 
     # Resume with ALLOW decision through public API
     resume_payload = {
@@ -310,7 +316,11 @@ def test_cancel_endpoint_stops_execution(client, fake_execution, store):
     import asyncio
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
-    close_calls_before = fake_execution.close_calls
+    # Track close calls before cancel
+    _close_calls_before = fake_execution.close_calls
+
+    # Track close calls before cancel
+    _close_calls_before = fake_execution.close_calls
 
     # Cancel through the public API endpoint
     cancel_response = client.post(
@@ -347,9 +357,8 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
     asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.05))
 
     # Manually expire Alice's interrupt (simulate timeout)
-    import asyncio
-    expired = asyncio.get_event_loop().run_until_complete(
-        approval_service.expire_due(datetime.now(timezone.utc) + timedelta(hours=1))
+    _expired = asyncio.get_event_loop().run_until_complete(
+        approval_service.expire_due(datetime.now(UTC) + timedelta(hours=1))
     )
 
     # Now try to resume Alice's expired interrupt
@@ -369,7 +378,7 @@ def test_approval_timeout_expires_interrupt(client, fake_execution, store, appro
 
     # This should fail - can't resume expired interrupt
     # The API will return 200 OK but the event stream will have an error
-    response2 = client.post(
+    _response2 = client.post(
         "/v1/agui/runs",
         headers={"X-User-ID": "alice"},
         json=resume_payload
@@ -399,7 +408,6 @@ def test_control_plane_restart_handles_execution_unknown(client, fake_execution,
     # This means the execution_for dict is empty, and we have no active sessions
     from agui_harness.testing.fakes import FakeCredentialBroker
     from agui_harness.workspace.pvc import PvcWorkspaceProvider
-    from agui_harness.config import Settings
 
     new_fake = FakeExecutionBackend()
     new_creds = FakeCredentialBroker()

@@ -1,8 +1,11 @@
+from datetime import UTC
+
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
-from agui_harness.store.sqlite import SQLiteStore
+
 from agui_harness.config import Settings
+from agui_harness.store.sqlite import SQLiteStore
 
 
 @pytest.fixture(autouse=True)
@@ -57,9 +60,10 @@ def run_service(store, fake_execution, fake_credentials, workspace_provider, set
 
 @pytest.fixture
 def session_spec():
-    from datetime import datetime, timedelta, timezone
-    from agui_harness.domain import CredentialLease, SessionSpec, Engine
-    lease = CredentialLease("fake-lease", "http://litellm", "virtual-token", datetime.now(timezone.utc) + timedelta(minutes=15))
+    from datetime import datetime, timedelta
+
+    from agui_harness.domain import CredentialLease, Engine, SessionSpec
+    lease = CredentialLease("fake-lease", "http://litellm", "virtual-token", datetime.now(UTC) + timedelta(minutes=15))
     return SessionSpec("thread-1", "alice", Engine.CLAUDE_CODE, "/workspaces/default", "/home/harness", "ah-user-alice", None, lease)
 
 
@@ -84,6 +88,7 @@ def client(run_service, approval_service):
 @pytest.fixture
 def backend():
     from unittest.mock import patch
+
     from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
     from agui_harness.testing.fakes import FakeKubernetesClient
 

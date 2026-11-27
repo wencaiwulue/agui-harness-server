@@ -100,6 +100,7 @@ spec:
   ingress:
   - from:
     - podSelector: {matchLabels: {app: agui-harness-control}}
+    - podSelector: {matchLabels: {app: agui-harness-worker}}
     ports: [{port: 8080}]
   egress:
   - to:
@@ -124,7 +125,6 @@ spec:
   - to:
     - podSelector: {matchLabels: {app: agui-harness-runner}}
     - podSelector: {matchLabels: {app: litellm}}
-  # Service DNAT can rewrite the API destination to a private node endpoint.
   - to:
     - ipBlock: {cidr: 10.0.0.0/8}
     - ipBlock: {cidr: 172.16.0.0/12}
@@ -146,7 +146,8 @@ spec:
   - from:
     - podSelector: {matchLabels: {app: agui-harness-control}}
     - podSelector: {matchLabels: {app: agui-harness-runner}}
-    ports: [{port: 4000}]
+    - podSelector: {matchLabels: {app: agui-harness-worker}}
+    ports: [{port: 4000}, {port: 8000}]
   egress:
   - to:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}

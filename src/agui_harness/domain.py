@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -22,6 +23,8 @@ class RunStatus(str, Enum):
     INTERRUPTED = "interrupted"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    EXECUTION_UNKNOWN = "execution_unknown"
+    EXECUTION_LOST = "execution_lost"
 
 
 class InterruptStatus(str, Enum):

@@ -1,11 +1,15 @@
 """Session Runner FastAPI application."""
 from __future__ import annotations
+
 import hmac
 import json
 import os
+from datetime import UTC
 from typing import Any
+
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+
 from agui_harness.domain import Engine, StartRunCommand
 from agui_harness.runner.service import RunnerService
 
@@ -90,8 +94,10 @@ def _driver_for(spec):
 
 if __name__ == "__main__":
     """Production entrypoint - reconstruct spec from environment."""
+    from datetime import datetime
+
     import uvicorn
-    from datetime import datetime, timezone
+
     from agui_harness.domain import CredentialLease, SessionSpec
 
     _validate_env()
@@ -108,7 +114,7 @@ if __name__ == "__main__":
             "pod-scoped",
             os.environ["UPSTREAM_BASE_URL"],
             os.environ["UPSTREAM_TOKEN"],
-            datetime.max.replace(tzinfo=timezone.utc),
+            datetime.max.replace(tzinfo=UTC),
         ),
     )
 

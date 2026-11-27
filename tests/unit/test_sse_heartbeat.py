@@ -1,4 +1,5 @@
 import asyncio
+
 import pytest
 
 from agui_harness.agui.sse_heartbeat import with_sse_heartbeat

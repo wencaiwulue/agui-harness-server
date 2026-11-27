@@ -1,0 +1,209 @@
+# Temporal Helm Chart Values
+# Chart version: 0.41.0 (compatible with Temporal server 1.29.1)
+#
+# Requirements met:
+# - No auto-setup image
+# - 2+ replicas for frontend, history, matching, worker
+# - Pod anti-affinity
+# - PostgreSQL default + visibility stores
+# - Existing secret references
+# - TLS configuration
+# - Web UI not required (disabled)
+
+server:
+  image:
+    repository: temporalio/server
+    tag: 1.29.1
+    pullPolicy: IfNotPresent
+
+  config:
+    persistence:
+      default:
+        driver: sql
+        sql:
+          driver: postgres12
+          host: agui-postgres-rw
+          port: 5432
+          database: temporal
+          user: temporal
+          existingSecret: agui-postgres-credentials
+          maxConns: 20
+          maxConnLifetime: 1h
+          tls:
+            enabled: true
+            enableHostVerification: true
+            serverName: agui-postgres-rw
+            caFile: /etc/temporal/certs/ca.crt
+      visibility:
+        driver: sql
+        sql:
+          driver: postgres12
+          host: agui-postgres-rw
+          port: 5432
+          database: temporal_visibility
+          user: temporal
+          existingSecret: agui-postgres-credentials
+          maxConns: 20
+          maxConnLifetime: 1h
+          tls:
+            enabled: true
+            enableHostVerification: true
+            serverName: agui-postgres-rw
+            caFile: /etc/temporal/certs/ca.crt
+
+  additionalVolumes:
+    - name: postgres-ca
+      secret:
+        secretName: agui-postgres-ca
+        items:
+          - key: ca.crt
+            path: ca.crt
+  additionalVolumeMounts:
+    - name: postgres-ca
+      mountPath: /etc/temporal/certs
+      readOnly: true
+
+  # Configure Temporal components with 2+ replicas and anti-affinity
+  frontend:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: frontend
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+
+  history:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: history
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+
+  matching:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: matching
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+
+  worker:
+    replicaCount: 2
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: temporal
+                app.kubernetes.io/component: worker
+            topologyKey: kubernetes.io/hostname
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+# Disable Web UI (not required per spec)
+web:
+  enabled: false
+
+# Disable admin tools (not required)
+admintools:
+  enabled: false
+  image:
+    repository: temporalio/admin-tools
+    tag: 1.29.1-tctl-1.18.4-cli-1.5.0
+    pullPolicy: IfNotPresent
+
+# Configure schema setup jobs (uses existing secrets)
+schema:
+  setup:
+    enabled: true
+    backoffLimit: 100
+  update:
+    enabled: true
+    backoffLimit: 100
+
+# Disable bundled databases; CNPG is external.
+cassandra:
+  enabled: false
+mysql:
+  enabled: false
+postgresql:
+  enabled: false
+elasticsearch:
+  enabled: false
+
+# The bootstrap job creates databases; chart setup/update applies schemas.
+schema:
+  createDatabase:
+    enabled: false
+
+# Disable Cassandra (uses PostgreSQL instead)
+cassandra:
+  enabled: false
+
+# Disable MySQL (uses PostgreSQL instead)
+mysql:
+  enabled: false
+
+# Use existing PostgreSQL from CNPG
+postgresql:
+  enabled: false
+
+# Prometheus metrics configuration (UI/stack not required for this deployment)
+prometheus:
+  enabled: false
+grafana:
+  enabled: false
+  scrapeConfig:
+    enabled: true
+
+# Temporal dynamic configuration
+dynamicConfig:
+  values:
+    history.persistenceMaxQPS: 3000
+    frontend.persistenceMaxQPS: 3000
+    frontend.historyMaxQPS: 3000
+    frontend.throttledLogRPS: 20

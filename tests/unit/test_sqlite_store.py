@@ -1,9 +1,17 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from agui_harness.domain import Engine, RunKind, RunStatus, CredentialLease, ExecutionSessionStatus
+
+from agui_harness.domain import (
+    CredentialLease,
+    Engine,
+    ExecutionSessionStatus,
+    RunKind,
+    RunStatus,
+)
 from agui_harness.errors import HarnessError
+from agui_harness.store.models import CredentialLeaseRow, ExecutionSessionRow
 from agui_harness.store.sqlite import SQLiteStore
-from agui_harness.store.models import Base, ExecutionSessionRow, CredentialLeaseRow
 
 
 @pytest.mark.asyncio
@@ -85,7 +93,7 @@ async def test_execution_session_lifecycle(tmp_path):
         provider_ref="ref-1",
         endpoint="https://api.example.com",
         token="secret-token-123",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
 
     session = await store.create_execution_session(
@@ -134,7 +142,7 @@ async def test_no_tokens_or_dummies_in_database(tmp_path):
         provider_ref="ref-1",
         endpoint="https://api.example.com",
         token="secret-token-123",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
 
     await store.create_execution_session(
@@ -157,25 +165,24 @@ async def test_no_tokens_or_dummies_in_database(tmp_path):
         "lease-1",
         "ref-2",
         "https://api2.example.com",
-        datetime.now(timezone.utc) + timedelta(hours=1),
+        datetime.now(UTC) + timedelta(hours=1),
         "t1",
     )
 
     from sqlalchemy import select, text
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    async with AsyncSession(store.engine) as session:
-        async with session.begin():
-            result = await session.execute(select(ExecutionSessionRow))
-            rows = result.scalars().all()
-            assert len(rows) == 1
-            assert not hasattr(rows[0], "runner_token")
+    async with AsyncSession(store.engine) as session, session.begin():
+        result = await session.execute(select(ExecutionSessionRow))
+        rows = result.scalars().all()
+        assert len(rows) == 1
+        assert not hasattr(rows[0], "runner_token")
 
-            result = await session.execute(select(CredentialLeaseRow))
-            rows = result.scalars().all()
-            assert len(rows) == 1
-            assert not hasattr(rows[0], "token")
-            assert rows[0].provider_ref == "ref-2"
+        result = await session.execute(select(CredentialLeaseRow))
+        rows = result.scalars().all()
+        assert len(rows) == 1
+        assert not hasattr(rows[0], "token")
+        assert rows[0].provider_ref == "ref-2"
 
     async with store.engine.connect() as conn:
         result = await conn.execute(text("SELECT * FROM execution_sessions"))
@@ -194,8 +201,8 @@ async def test_lease_preservation_and_revocation(tmp_path):
     store = SQLiteStore(f"sqlite+aiosqlite:///{tmp_path}/test.db")
     await store.migrate()
 
-    expires1 = datetime.now(timezone.utc) + timedelta(hours=1)
-    expires2 = datetime.now(timezone.utc) + timedelta(hours=2)
+    expires1 = datetime.now(UTC) + timedelta(hours=1)
+    expires2 = datetime.now(UTC) + timedelta(hours=2)
 
     await store.create_thread("thread-1", "alice", "w1", Engine.CLAUDE_CODE, None)
     await store.create_thread("thread-2", "bob", "w2", Engine.CLAUDE_CODE, None)
