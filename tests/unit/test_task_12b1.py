@@ -735,3 +735,66 @@ async def test_create_webhook_event_generates_run_id_when_not_in_normalized_requ
 # =============================================================================
 # All tests pass
 # =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_execute_turn_waits_for_persisted_terminal_status():
+    """A visible terminal event must not be reported while the run is still running."""
+    from agui_harness.temporal.activities import execute_turn
+    from agui_harness.temporal.services import configure_services
+
+    class FakeRunService:
+        async def start_prompt(self, user_id, request, request_hash):
+            return Run("run-1", "thread-1", RunStatus.RUNNING, "hash-1")
+
+        async def stream(self, run, user_id):
+            yield object()
+
+    class FakeStore:
+        def __init__(self):
+            self.calls = 0
+
+        async def get_run(self, run_id):
+            self.calls += 1
+            if self.calls == 1:
+                return None
+            status = RunStatus.RUNNING if self.calls == 2 else RunStatus.SUCCEEDED
+            return Run(run_id, "thread-1", status, "hash-1")
+
+    class FakeInboxService:
+        def __init__(self):
+            self.done = False
+
+        async def get_event(self, event_id):
+            return None
+
+        async def mark_running(self, event_id, workflow_run_id):
+            return True
+
+        async def mark_done(self, event_id, workflow_run_id):
+            self.done = True
+            return True
+
+    runs = FakeRunService()
+    runs.store = FakeStore()
+    inbox = FakeInboxService()
+    configure_services(runs, MagicMock(), inbox)
+
+    event = {
+        "event_id": "event-1",
+        "event_type": "prompt",
+        "user_id": "alice",
+        "thread_id": "thread-1",
+        "run_id": "run-1",
+        "payload": {"request": {}, "request_hash": "hash-1"},
+    }
+
+    with patch("agui_harness.temporal.activities.activity") as mock_activity:
+        mock_info = MagicMock()
+        mock_info.workflow_run_id = "workflow-1"
+        mock_activity.info.return_value = mock_info
+        result = await execute_turn(event)
+
+    assert result == RunStatus.SUCCEEDED.value
+    assert inbox.done is True
+    assert runs.store.calls >= 3

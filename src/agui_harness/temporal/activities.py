@@ -294,9 +294,27 @@ async def execute_turn(event: dict) -> str:
                 except (OSError, ValueError, TypeError, AttributeError, LookupError):
                     pass
 
-            # Reload the run for final status - always check DB first
-            final_run = await services.runs.store.get_run(run.id)
-            final_status = final_run.status.value if final_run else RunStatus.FAILED.value
+            # A terminal event can become visible just before its status commit.
+            # Wait briefly for the durable terminal status instead of reporting running.
+            terminal_statuses = {
+                RunStatus.SUCCEEDED,
+                RunStatus.FAILED,
+                RunStatus.CANCELLED,
+                RunStatus.INTERRUPTED,
+            }
+            deadline = asyncio.get_running_loop().time() + 10.0
+            while True:
+                final_run = await services.runs.store.get_run(run.id)
+                if final_run is not None and final_run.status in terminal_statuses:
+                    break
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise HarnessError(
+                        "EXECUTION_UNKNOWN",
+                        "Execution final state is unavailable",
+                        500,
+                    )
+                await asyncio.sleep(0.05)
+            final_status = final_run.status.value
             logger.info(f"Stream completed, final_run.id={run.id}, final_run.status={final_status}, already_cancelled={already_cancelled}")
             if final_run and final_run.status == RunStatus.CANCELLED:
                 already_cancelled = True
