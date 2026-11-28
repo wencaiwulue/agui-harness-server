@@ -26,6 +26,7 @@ def test_amd64_assets_are_separate_and_use_exact_platform_names():
 def test_runner_build_selects_codex_and_wheels_by_target_arch():
     dockerfile = (ROOT / "deploy" / "runner.Dockerfile").read_text()
     assert "ARG TARGETARCH" in dockerfile
+    assert "ARG TARGETARCH=" not in dockerfile
     assert 'if [ "$TARGETARCH" = "arm64" ]; then asset_arch=aarch64' in dockerfile
     assert 'elif [ "$TARGETARCH" = "amd64" ]; then asset_arch=x86_64' in dockerfile
     assert "COPY wheelhouse-amd64 ./wheelhouse-amd64" in dockerfile
