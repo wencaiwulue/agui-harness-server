@@ -19,6 +19,8 @@ def test_amd64_assets_are_separate_and_use_exact_platform_names():
     assert any("aarch64" in path.name for _, path, _ in arm64)
     assert any("x86_64" in path.name for _, path, _ in amd64)
     assert all("aarch64" not in path.name for _, path, _ in amd64)
+    httptools = next(path.name for package, path, _ in amd64 if package == "httptools==0.9.0")
+    assert httptools == "httptools-0.9.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
 
 
 def test_runner_build_selects_codex_and_wheels_by_target_arch():

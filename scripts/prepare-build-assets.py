@@ -12,6 +12,9 @@ import httpx
 WHEELHOUSE_DIR = Path("wheelhouse")
 DEPLOY_DIR = Path("deploy")
 CODEX_URL = "https://github.com/openai/codex/releases/download/rust-v0.144.1/codex-{arch}-unknown-linux-musl.tar.gz"
+AMD64_FILENAME_OVERRIDES = {
+    "httptools": "httptools-0.9.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+}
 MAX_RETRIES = 5
 RETRY_DELAY = 2  # seconds
 
@@ -141,7 +144,18 @@ def get_pypi_wheel_urls(arch: str = "arm64") -> list[tuple[str, Path, int]]:
     ]
     output_dir = WHEELHOUSE_DIR if arch == "arm64" else Path(f"wheelhouse-{arch}")
     return [
-        (package, output_dir / (path.name if arch == "arm64" else path.name.replace("aarch64", "x86_64")), size)
+        (
+            package,
+            output_dir / (
+                path.name
+                if arch == "arm64"
+                else AMD64_FILENAME_OVERRIDES.get(
+                    package.partition("==")[0].split("[", 1)[0],
+                    path.name.replace("aarch64", "x86_64"),
+                )
+            ),
+            size,
+        )
         for package, path, size in wheels
     ]
 
