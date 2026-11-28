@@ -15,6 +15,8 @@ The Chart never creates mock upstream services and never stores plaintext upstre
 ## Build dependencies
 
 ```bash
+helm repo add temporal https://go.temporal.io/helm-charts --force-update
+helm repo update temporal
 helm dependency build charts/agui-harness-server
 helm lint charts/agui-harness-server
 ```
@@ -161,6 +163,8 @@ The initial HA values use `agui-postgres` service/Secret names. A second HA rele
 ## Validation
 
 ```bash
+helm repo add temporal https://go.temporal.io/helm-charts --force-update
+helm repo update temporal
 helm dependency build charts/agui-harness-server
 helm lint charts/agui-harness-server
 helm lint charts/agui-harness-server -f charts/agui-harness-server/values-ha.yaml

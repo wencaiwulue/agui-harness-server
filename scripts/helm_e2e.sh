@@ -51,6 +51,8 @@ kubectl --kubeconfig "$KUBECONFIG" create namespace "$NAMESPACE"
 kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" apply -f deploy/mock-upstream.yaml
 kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" create secret generic agui-litellm-credentials --from-literal=master-key=mock-master
 
+helm repo add temporal https://go.temporal.io/helm-charts --force-update
+helm repo update temporal
 helm dependency build charts/agui-harness-server
 helm lint charts/agui-harness-server
 HELM_ARGS=(

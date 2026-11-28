@@ -117,6 +117,8 @@ curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
 A maintainable Chart is available at [`charts/agui-harness-server`](charts/agui-harness-server/README.md). It supports single-replica SQLite mode, optional Temporal/CNPG HA, private registries and a domestic mirror profile.
 
 ```bash
+helm repo add temporal https://go.temporal.io/helm-charts --force-update
+helm repo update temporal
 helm dependency build charts/agui-harness-server
 
 # Default: AH_ALWAYS_ON_ENABLED=false

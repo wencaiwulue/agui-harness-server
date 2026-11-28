@@ -36,6 +36,8 @@ jobs:
 
       - name: Validate Helm chart
         run: |
+          helm repo add temporal https://go.temporal.io/helm-charts --force-update
+          helm repo update temporal
           helm dependency build charts/agui-harness-server
           helm lint charts/agui-harness-server
           helm lint charts/agui-harness-server -f charts/agui-harness-server/values-ha.yaml
