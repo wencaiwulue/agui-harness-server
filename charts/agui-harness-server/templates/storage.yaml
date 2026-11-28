@@ -1,0 +1,35 @@
+{{- if eq .Values.database.type "sqlite" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-db
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if .Values.database.sqlite.storageClass }}
+  storageClassName: {{ .Values.database.sqlite.storageClass }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.database.sqlite.size }}
+---
+{{- end }}
+{{- range .Values.workspaces.users }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ printf "%s-%s" $.Values.workspaces.pvcPrefix . }}
+  labels:
+    app.kubernetes.io/part-of: agui-harness-server
+    agui-harness/user: {{ . | quote }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if $.Values.workspaces.storageClass }}
+  storageClassName: {{ $.Values.workspaces.storageClass }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $.Values.workspaces.size }}
+---
+{{- end }}

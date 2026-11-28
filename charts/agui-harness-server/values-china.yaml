@@ -1,0 +1,15 @@
+images:
+  postgresBootstrap:
+    registry: docker.m.daocloud.io
+  temporalAdmin:
+    registry: docker.m.daocloud.io
+  cnpg:
+    registry: ghcr.m.daocloud.io
+
+temporal:
+  server:
+    image:
+      repository: docker.m.daocloud.io/temporalio/server
+  admintools:
+    image:
+      repository: docker.m.daocloud.io/temporalio/admin-tools

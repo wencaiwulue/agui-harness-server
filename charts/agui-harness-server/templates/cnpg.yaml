@@ -1,0 +1,210 @@
+{{- if .Values.cnpg.enabled }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ .Values.cnpg.clusterName }}
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  imageName: {{ include "agui-harness-server.image" .Values.images.cnpg | quote }}
+  imagePullPolicy: {{ .Values.images.cnpg.pullPolicy }}
+  instances: {{ .Values.cnpg.instances }}
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+    pg_hba:
+      - host all all 127.0.0.1/32 trust
+      - host all all ::1/128 trust
+      - host all all 10.0.0.0/8 scram-sha-256
+      - host all all 172.16.0.0/12 scram-sha-256
+      - host all all 192.168.0.0/16 scram-sha-256
+  primaryUpdateStrategy: unsupervised
+  storage:
+    size: {{ .Values.cnpg.storageSize }}
+    {{- if .Values.cnpg.storageClass }}
+    storageClass: {{ .Values.cnpg.storageClass }}
+    {{- end }}
+  bootstrap:
+    initdb:
+      database: {{ .Values.cnpg.database }}
+      owner: {{ .Values.cnpg.owner }}
+      secret:
+        name: {{ .Values.cnpg.ownerSecret }}
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector;
+  enableSuperuserAccess: true
+  superuserSecret:
+    name: {{ .Values.cnpg.superuserSecret }}
+  resources:
+    {{- toYaml .Values.cnpg.resources | nindent 4 }}
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: preferred
+    topologyKey: kubernetes.io/hostname
+  monitoring:
+    enablePodMonitor: false
+{{- if .Values.cnpg.bootstrap.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-postgres-bootstrap
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        job-name: {{ include "agui-harness-server.fullname" . }}-postgres-bootstrap
+    spec:
+      restartPolicy: OnFailure
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: bootstrap
+          image: {{ include "agui-harness-server.image" .Values.images.postgresBootstrap | quote }}
+          imagePullPolicy: {{ .Values.images.postgresBootstrap.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: PGHOST
+              value: {{ printf "%s-rw" .Values.cnpg.clusterName | quote }}
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.cnpg.superuserSecret }}
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.cnpg.superuserSecret }}
+                  key: password
+            - name: TEMPORAL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.cnpg.bootstrap.temporalPasswordSecret }}
+                  key: {{ .Values.cnpg.bootstrap.temporalPasswordKey }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              ready=0
+              for i in $(seq 1 60); do
+                if psql -d postgres -c 'SELECT 1;' >/dev/null 2>&1; then
+                  ready=1
+                  break
+                fi
+                sleep 5
+              done
+              if [ "$ready" -ne 1 ]; then
+                echo "PostgreSQL did not become ready"
+                exit 1
+              fi
+              if [ "$(psql -d postgres -tAc "SELECT COUNT(*) FROM pg_catalog.pg_roles WHERE rolname='{{ .Values.cnpg.bootstrap.temporalUser }}'")" = "0" ]; then
+                escaped_password=$(printf '%s' "$TEMPORAL_PASSWORD" | sed "s/'/''/g")
+                printf "CREATE USER {{ .Values.cnpg.bootstrap.temporalUser }} WITH PASSWORD '%s';\n" "$escaped_password" | psql -d postgres
+              fi
+              printf "SELECT 'CREATE DATABASE temporal' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal')\\gexec\n" | psql -d postgres
+              psql -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE temporal TO {{ .Values.cnpg.bootstrap.temporalUser }};"
+              psql -d temporal -c "GRANT ALL ON SCHEMA public TO {{ .Values.cnpg.bootstrap.temporalUser }};"
+              printf "SELECT 'CREATE DATABASE temporal_visibility' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'temporal_visibility')\\gexec\n" | psql -d postgres
+              psql -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE temporal_visibility TO {{ .Values.cnpg.bootstrap.temporalUser }};"
+              psql -d temporal_visibility -c "GRANT ALL ON SCHEMA public TO {{ .Values.cnpg.bootstrap.temporalUser }};"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-postgres-runtime
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ .Values.cnpg.clusterName }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.cnpg.cnpgSystemNamespace }}
+      ports:
+        - {port: 5432, protocol: TCP}
+        - {port: 8000, protocol: TCP}
+        - {port: 9187, protocol: TCP}
+  egress:
+    - to:
+        - podSelector: {}
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - ipBlock: {cidr: 10.0.0.0/8}
+        - ipBlock: {cidr: 172.16.0.0/12}
+        - ipBlock: {cidr: 192.168.0.0/16}
+        - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+{{- if .Values.cnpg.bootstrap.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-postgres-bootstrap
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      job-name: {{ include "agui-harness-server.fullname" . }}-postgres-bootstrap
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ .Values.cnpg.clusterName }}
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+{{- end }}
+{{- end }}

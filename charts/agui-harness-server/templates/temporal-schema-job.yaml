@@ -1,0 +1,93 @@
+{{- if .Values.temporal.enabled }}
+{{- $default := .Values.temporal.server.config.persistence.default.sql }}
+{{- $visibility := .Values.temporal.server.config.persistence.visibility.sql }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-temporal-schema
+  labels:
+    app.kubernetes.io/name: temporal
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 20
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: temporal
+        app.kubernetes.io/component: database
+    spec:
+      restartPolicy: OnFailure
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: schema
+          image: {{ include "agui-harness-server.image" .Values.images.temporalAdmin | quote }}
+          imagePullPolicy: {{ .Values.images.temporalAdmin.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: SQL_PLUGIN
+              value: {{ $default.driver | quote }}
+            - name: SQL_HOST
+              value: {{ $default.host | quote }}
+            - name: SQL_PORT
+              value: {{ $default.port | quote }}
+            - name: SQL_USER
+              value: {{ $default.user | quote }}
+            - name: SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $default.existingSecret }}
+                  key: password
+            {{- if $default.tls.enabled }}
+            - name: SQL_TLS
+              value: "true"
+            - name: SQL_TLS_CA_FILE
+              value: /etc/temporal/certs/ca.crt
+            - name: SQL_TLS_SERVER_NAME
+              value: {{ $default.tls.serverName | quote }}
+            - name: SQL_TLS_DISABLE_HOST_VERIFICATION
+              value: "false"
+            {{- end }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              export SQL_DATABASE={{ $default.database }}
+              temporal-sql-tool setup-schema -v 0.0
+              temporal-sql-tool update-schema --schema-dir /etc/temporal/schema/postgresql/v12/temporal/versioned
+              export SQL_DATABASE={{ $visibility.database }}
+              temporal-sql-tool setup-schema -v 0.0
+              temporal-sql-tool update-schema --schema-dir /etc/temporal/schema/postgresql/v12/visibility/versioned
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $default.tls.enabled }}
+            - name: postgres-ca
+              mountPath: /etc/temporal/certs
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if $default.tls.enabled }}
+        - name: postgres-ca
+          secret:
+            secretName: {{ .Values.cnpg.caSecret }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+{{- end }}

@@ -1,0 +1,86 @@
+{{- if .Values.worker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agui-harness-server.workerName" . }}
+  labels:
+    app: agui-harness-worker
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  selector:
+    matchLabels:
+      app: agui-harness-worker
+  template:
+    metadata:
+      labels:
+        app: agui-harness-worker
+        {{- include "agui-harness-server.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "agui-harness-server.fullname" . }}
+      automountServiceAccountToken: true
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- toYaml .Values.worker.affinity | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "agui-harness-server.image" .Values.images.runner | quote }}
+          imagePullPolicy: {{ .Values.images.runner.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          command: ["python", "-m", "agui_harness.temporal.worker"]
+          env:
+            - name: AH_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.urlKey }}
+            - name: AH_LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.litellm.existingSecret }}
+                  key: {{ .Values.litellm.masterKeyKey }}
+            - name: AH_LITELLM_BASE_URL
+              value: {{ .Values.litellm.baseUrl | quote }}
+            - name: AH_RUNNER_IMAGE
+              value: {{ include "agui-harness-server.image" .Values.images.runner | quote }}
+            - name: AH_PVC_PREFIX
+              value: {{ .Values.workspaces.pvcPrefix | quote }}
+            - name: AH_RUNTIME_CLASS_NAME
+              value: {{ .Values.runtimeClass.name | quote }}
+            - name: AH_ENGINE_MODELS
+              value: {{ .Values.engineModels | toJson | quote }}
+            - name: AH_K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: AH_ALWAYS_ON_ENABLED
+              value: "true"
+            - name: AH_EMBEDDING_DIMENSIONS
+              value: {{ .Values.memory.embeddingDimensions | quote }}
+            - name: AH_TEMPORAL_HOST
+              value: {{ include "agui-harness-server.temporalHost" . | quote }}
+            - name: AH_TEMPORAL_NAMESPACE
+              value: {{ .Values.alwaysOn.temporalNamespace | quote }}
+            - name: AH_TEMPORAL_TASK_QUEUE
+              value: {{ .Values.alwaysOn.taskQueue | quote }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          livenessProbe:
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 10
+            exec:
+              command: ["python", "-c", "from agui_harness.temporal.worker import registered_workflows; print('ok')"]
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

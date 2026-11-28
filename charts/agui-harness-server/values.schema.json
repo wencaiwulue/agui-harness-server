@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["images", "control", "worker", "database", "alwaysOn", "litellm"],
+  "properties": {
+    "imagePullSecrets": {"type": "array"},
+    "images": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["registry", "repository", "tag", "pullPolicy"],
+        "properties": {
+          "registry": {"type": "string"},
+          "repository": {"type": "string", "minLength": 1},
+          "tag": {"type": ["string", "number"], "minLength": 1},
+          "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "properties": {
+        "replicaCount": {"type": "integer", "minimum": 1},
+        "service": {
+          "type": "object",
+          "properties": {
+            "type": {"enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+          }
+        }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "replicaCount": {"type": "integer", "minimum": 1}
+      }
+    },
+    "database": {
+      "type": "object",
+      "properties": {
+        "type": {"enum": ["sqlite", "postgres"]},
+        "existingSecret": {"type": "string", "minLength": 1},
+        "urlKey": {"type": "string", "minLength": 1}
+      }
+    },
+    "alwaysOn": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "temporalHost": {"type": "string"},
+        "temporalNamespace": {"type": "string", "minLength": 1},
+        "taskQueue": {"type": "string", "minLength": 1}
+      }
+    },
+    "litellm": {
+      "type": "object",
+      "properties": {
+        "baseUrl": {"type": "string", "minLength": 1},
+        "existingSecret": {"type": "string", "minLength": 1},
+        "masterKeyKey": {"type": "string", "minLength": 1}
+      }
+    },
+    "runtimeClass": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "name": {"type": "string", "minLength": 1},
+        "handler": {"type": "string", "minLength": 1}
+      }
+    },
+    "workspaces": {
+      "type": "object",
+      "properties": {
+        "pvcPrefix": {"type": "string", "minLength": 1},
+        "size": {"type": "string", "minLength": 1},
+        "users": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}
+        }
+      }
+    },
+    "cnpg": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "clusterName": {"type": "string", "minLength": 1},
+        "instances": {"type": "integer", "minimum": 2},
+        "storageSize": {"type": "string", "minLength": 1}
+      }
+    },
+    "temporal": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "bootstrap": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "retries": {"type": "integer", "minimum": 1},
+            "retryDelaySeconds": {"type": "integer", "minimum": 1}
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"alwaysOn": {"properties": {"enabled": {"const": true}}}}
+      },
+      "then": {
+        "properties": {
+          "database": {"properties": {"type": {"const": "postgres"}}},
+          "worker": {"properties": {"enabled": {"const": true}}},
+          "temporal": {"properties": {"enabled": {"const": true}}}
+        }
+      }
+    }
+  ]
+}

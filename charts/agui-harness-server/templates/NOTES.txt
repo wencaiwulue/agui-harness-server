@@ -1,0 +1,17 @@
+AG-UI Harness Server {{ .Chart.AppVersion }} is installed as {{ .Release.Name }}.
+
+Control-plane service:
+  {{ include "agui-harness-server.controlName" . }}.{{ .Release.Namespace }}.svc:{{ .Values.control.service.port }}
+
+Port-forward:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "agui-harness-server.controlName" . }} 8000:{{ .Values.control.service.port }}
+
+Before sending traffic:
+- Ensure the LiteLLM and database Secrets exist and contain the configured keys.
+- Ensure runsc is installed on nodes and RuntimeClass {{ .Values.runtimeClass.name }} is available.
+- Provision workspace PVCs with prefix {{ .Values.workspaces.pvcPrefix }} for each user.
+{{- if .Values.alwaysOn.enabled }}
+- Wait for PostgreSQL, Temporal, and Worker readiness before enabling traffic.
+{{- else }}
+- Always-On is disabled; use values-ha.yaml only after completing any required SQLite migration.
+{{- end }}

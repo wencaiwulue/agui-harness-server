@@ -112,6 +112,30 @@ curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
   -H 'X-User-ID: alice'
 ```
 
+## Helm deployment
+
+A maintainable Chart is available at [`charts/agui-harness-server`](charts/agui-harness-server/README.md). It supports single-replica SQLite mode, optional Temporal/CNPG HA, private registries and a domestic mirror profile.
+
+```bash
+helm repo add temporal https://go.temporal.io/helm-charts --force-update
+helm repo update temporal
+helm dependency build charts/agui-harness-server
+
+# Default: AH_ALWAYS_ON_ENABLED=false
+helm install agui charts/agui-harness-server -n agui --create-namespace
+
+# Optional HA profile
+helm install agui charts/agui-harness-server -n agui \
+  -f charts/agui-harness-server/values-ha.yaml
+
+# Optional domestic mirrors for public dependencies
+helm install agui charts/agui-harness-server -n agui \
+  -f charts/agui-harness-server/values-ha.yaml \
+  -f charts/agui-harness-server/values-china.yaml
+```
+
+Create the LiteLLM/database Secrets described in the Chart README before installation. gVisor, LiteLLM and (for HA) the CloudNativePG operator remain prerequisites. Control-plane, Runner, bootstrap, CNPG and Temporal images are independently configurable; registry credentials use `imagePullSecrets` rather than values containing passwords.
+
 ## High-Availability (HA) Deployment
 
 This section describes the production HA deployment using Temporal for workflow orchestration and CloudNativePG for PostgreSQL with synchronous replication.
