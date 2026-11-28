@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare build assets for offline Docker builds."""
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -10,8 +11,7 @@ import httpx
 # Constants
 WHEELHOUSE_DIR = Path("wheelhouse")
 DEPLOY_DIR = Path("deploy")
-CODEX_URL = "https://registry.npmjs.org/@openai/codex/-/codex-0.144.1.tgz"
-CODEX_PATH = DEPLOY_DIR / "codex-aarch64-unknown-linux-musl.tar.gz"
+CODEX_URL = "https://github.com/openai/codex/releases/download/rust-v0.144.1/codex-{arch}-unknown-linux-musl.tar.gz"
 MAX_RETRIES = 5
 RETRY_DELAY = 2  # seconds
 
@@ -67,9 +67,9 @@ def download_file(url: str, dest: Path, expected_size: int | None = None) -> Non
                 raise RuntimeError(f"Failed to download {url} after {MAX_RETRIES} attempts: {e}") from e
 
 
-def get_pypi_wheel_urls() -> list[tuple[str, Path, int]]:
-    """Get list of PyPI wheels to download (Linux ARM64)."""
-    return [
+def get_pypi_wheel_urls(arch: str = "arm64") -> list[tuple[str, Path, int]]:
+    """Get exact PyPI wheels for the requested Linux architecture."""
+    wheels = [
         # (package_name, wheel_path, expected_size)
         ("fastapi==0.162.7", WHEELHOUSE_DIR / "fastapi-0.162.7-py3-none-any.whl", 152411),
         ("uvicorn[standard]==0.54.0", WHEELHOUSE_DIR / "uvicorn-0.54.0-py3-none-any.whl", 87427),
@@ -139,23 +139,31 @@ def get_pypi_wheel_urls() -> list[tuple[str, Path, int]]:
         ("protobuf==7.36.2", WHEELHOUSE_DIR / "protobuf-7.36.2-cp310-abi3-manylinux2014_aarch64.whl", 344219),
         ("types-protobuf==7.35.1.20260906", WHEELHOUSE_DIR / "types_protobuf-7.35.1.20260906-py3-none-any.whl", 86419),
     ]
+    output_dir = WHEELHOUSE_DIR if arch == "arm64" else Path(f"wheelhouse-{arch}")
+    return [
+        (package, output_dir / (path.name if arch == "arm64" else path.name.replace("aarch64", "x86_64")), size)
+        for package, path, size in wheels
+    ]
 
 
 def main() -> int:
     """Main function."""
-    print("🚀 Preparing build assets...")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=("arm64", "amd64"), default="arm64")
+    args = parser.parse_args()
+    print(f"🚀 Preparing build assets for Linux {args.arch}...")
 
-    # Create directories
-    WHEELHOUSE_DIR.mkdir(parents=True, exist_ok=True)
+    wheelhouse_dir = WHEELHOUSE_DIR if args.arch == "arm64" else Path(f"wheelhouse-{args.arch}")
+    wheelhouse_dir.mkdir(parents=True, exist_ok=True)
     DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Download codex
     print("\n📦 Downloading Codex...")
-    download_file(CODEX_URL, CODEX_PATH)
+    download_arch = "x86_64" if args.arch == "amd64" else args.arch
+    download_file(CODEX_URL.format(arch=download_arch), DEPLOY_DIR / f"codex-{args.arch}-unknown-linux-musl.tar.gz")
 
     # Download PyPI wheels
     print("\n📦 Downloading PyPI wheels...")
-    for package, path, size in get_pypi_wheel_urls():
+    for package, path, size in get_pypi_wheel_urls(args.arch):
         try:
             # Get wheel URL from PyPI
             package_name, _, version = package.partition("==")
