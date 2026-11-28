@@ -2,8 +2,8 @@ apiVersion: v2
 name: agui-harness-server
 description: Secure AG-UI server for Claude Code and Codex with optional Temporal HA
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.0.1
+appVersion: "0.0.1"
 dependencies:
   - name: temporal
     version: 0.41.0
