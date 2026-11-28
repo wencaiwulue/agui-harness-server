@@ -84,6 +84,12 @@ jobs:
           curl -fL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o /tmp/kind
           sudo install -m 0755 /tmp/kind /usr/local/bin/kind
 
+      - name: Prepare Helm dependencies
+        run: |
+          helm repo add temporal https://go.temporal.io/helm-charts --force-update
+          helm repo update temporal
+          helm dependency build charts/agui-harness-server
+
       - name: Prepare Linux amd64 build assets
         run: python scripts/prepare-build-assets.py --arch amd64
 

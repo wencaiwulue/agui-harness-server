@@ -52,6 +52,7 @@ def test_ci_starts_kubernetes_and_runs_linux_integration_and_e2e():
     assert "runs-on: ubuntu-latest" in workflow
     assert "uses: helm/kind-action@v1" in workflow
     assert "python scripts/prepare-build-assets.py --arch amd64" in workflow
+    assert "helm dependency build charts/agui-harness-server" in workflow
     assert "python -m pytest tests/unit tests/contracts tests/integration -q" in workflow
     assert "scripts/kind_e2e.sh" in workflow
     assert "scripts/helm_e2e.sh" in workflow
