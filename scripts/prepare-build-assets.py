@@ -175,7 +175,7 @@ def main() -> int:
 
     print("\n📦 Downloading Codex...")
     download_arch = "x86_64" if args.arch == "amd64" else args.arch
-    download_file(CODEX_URL.format(arch=download_arch), DEPLOY_DIR / f"codex-{args.arch}-unknown-linux-musl.tar.gz")
+    download_file(CODEX_URL.format(arch=download_arch), DEPLOY_DIR / f"codex-{download_arch}-unknown-linux-musl.tar.gz")
 
     # Download PyPI wheels
     print("\n📦 Downloading PyPI wheels...")

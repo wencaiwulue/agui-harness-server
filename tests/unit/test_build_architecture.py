@@ -62,3 +62,4 @@ def test_ci_starts_kubernetes_and_runs_linux_integration_and_e2e():
 def test_prepare_always_creates_default_wheelhouse():
     source = (ROOT / "scripts" / "prepare-build-assets.py").read_text()
     assert 'WHEELHOUSE_DIR.mkdir(parents=True, exist_ok=True)' in source
+    assert 'f"codex-{download_arch}-unknown-linux-musl.tar.gz"' in source
