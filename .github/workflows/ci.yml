@@ -76,8 +76,9 @@ jobs:
 
       - name: Install package and development dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install '.[dev]'
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install '.[dev]'
 
       - name: Install kind
         run: |
@@ -91,7 +92,7 @@ jobs:
           helm dependency build charts/agui-harness-server
 
       - name: Prepare Linux amd64 build assets
-        run: python scripts/prepare-build-assets.py --arch amd64
+        run: .venv/bin/python scripts/prepare-build-assets.py --arch amd64
 
       - name: Start Kubernetes on the Linux runner
         uses: helm/kind-action@v1
@@ -102,7 +103,7 @@ jobs:
         run: kubectl get nodes --context kind-integration
 
       - name: Integration tests
-        run: python -m pytest tests/unit tests/contracts tests/integration -q
+        run: .venv/bin/python -m pytest tests/unit tests/contracts tests/integration -q
 
       - name: Replace integration cluster before gVisor E2E
         run: kind delete cluster --name integration
