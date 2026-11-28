@@ -145,11 +145,9 @@ temporal:
     createDatabase:
       enabled: false
     setup:
-      enabled: true
-      backoffLimit: 100
+      enabled: false
     update:
-      enabled: true
-      backoffLimit: 100
+      enabled: false
   cassandra:
     enabled: false
   mysql:

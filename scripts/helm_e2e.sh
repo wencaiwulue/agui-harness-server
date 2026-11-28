@@ -58,9 +58,9 @@ HELM_ARGS=(
   --set 'workspaces.users={e2e,live-test}'
   --set litellm.baseUrl=http://litellm:4000
 )
-helm upgrade --install agui charts/agui-harness-server -n "$NAMESPACE" --wait --timeout=300s "${HELM_ARGS[@]}"
+helm upgrade --install agui charts/agui-harness-server -n "$NAMESPACE" --timeout=300s "${HELM_ARGS[@]}"
 # Reapplying the same release must be an idempotent upgrade.
-helm upgrade agui charts/agui-harness-server -n "$NAMESPACE" --wait --timeout=300s "${HELM_ARGS[@]}"
+helm upgrade agui charts/agui-harness-server -n "$NAMESPACE" --timeout=300s "${HELM_ARGS[@]}"
 kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/agui-harness-control --timeout=180s
 kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/litellm --timeout=180s
 

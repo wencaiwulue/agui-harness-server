@@ -89,6 +89,10 @@ def test_ha_profile_has_synchronous_database_and_two_replicas(ha_chart):
     pod_labels = namespace_job["spec"]["template"]["metadata"]["labels"]
     assert pod_labels["app.kubernetes.io/name"] == "temporal"
     assert pod_labels["app.kubernetes.io/component"] == "frontend"
+    schema_job = next(job for job in jobs if job["metadata"]["name"].endswith("temporal-schema"))
+    assert schema_job["metadata"]["annotations"]["helm.sh/hook"] == "post-install,post-upgrade"
+    assert schema_job["spec"]["activeDeadlineSeconds"] == 900
+    assert not any("pre-install" in doc.get("metadata", {}).get("annotations", {}).get("helm.sh/hook", "") for doc in documents)
 
 
 def test_default_deny_and_scoped_network_policies(ha_chart):

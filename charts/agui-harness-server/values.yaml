@@ -122,6 +122,7 @@ cnpg:
   owner: agui
   ownerSecret: agui-postgres-credentials
   superuserSecret: agui-postgres-superuser
+  caSecret: agui-postgres-ca
   storageSize: 10Gi
   storageClass: ""
   cnpgSystemNamespace: cnpg-system
