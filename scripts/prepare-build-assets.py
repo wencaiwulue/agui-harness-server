@@ -168,6 +168,8 @@ def main() -> int:
     print(f"🚀 Preparing build assets for Linux {args.arch}...")
 
     wheelhouse_dir = WHEELHOUSE_DIR if args.arch == "arm64" else Path(f"wheelhouse-{args.arch}")
+    # Dockerfiles always copy the default directory, even for amd64 builds.
+    WHEELHOUSE_DIR.mkdir(parents=True, exist_ok=True)
     wheelhouse_dir.mkdir(parents=True, exist_ok=True)
     DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
 
