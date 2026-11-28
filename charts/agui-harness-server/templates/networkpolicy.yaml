@@ -1,0 +1,211 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-default-deny
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-runner
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: agui-harness-runner
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: agui-harness-control
+        - podSelector:
+            matchLabels:
+              app: agui-harness-worker
+      ports:
+        - {port: 8080, protocol: TCP}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: agui-harness-control
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.litellm.podLabels | nindent 14 }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agui-harness-server.controlName" . }}
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: agui-harness-control
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- range .Values.control.ingressFrom }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
+      ports:
+        - {port: 8000, protocol: TCP}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: agui-harness-runner
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.litellm.podLabels | nindent 14 }}
+    {{- if .Values.alwaysOn.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: temporal
+              app.kubernetes.io/component: frontend
+      ports:
+        - {port: 7233, protocol: TCP}
+    {{- end }}
+    {{- if .Values.cnpg.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ .Values.cnpg.clusterName }}
+      ports:
+        - {port: 5432, protocol: TCP}
+    {{- end }}
+    - to:
+        - ipBlock: {cidr: 10.0.0.0/8}
+        - ipBlock: {cidr: 172.16.0.0/12}
+        - ipBlock: {cidr: 192.168.0.0/16}
+        - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+{{- if .Values.worker.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agui-harness-server.workerName" . }}
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: agui-harness-worker
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: temporal
+              app.kubernetes.io/component: frontend
+      ports:
+        - {port: 7233, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ .Values.cnpg.clusterName }}
+      ports:
+        - {port: 5432, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.litellm.podLabels | nindent 14 }}
+      ports:
+        - {port: 4000, protocol: TCP}
+        - {port: 8000, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: agui-harness-runner
+      ports:
+        - {port: 8080, protocol: TCP}
+    - to:
+        - ipBlock: {cidr: 10.0.0.0/8}
+        - ipBlock: {cidr: 172.16.0.0/12}
+        - ipBlock: {cidr: 192.168.0.0/16}
+        - ipBlock: {cidr: 100.64.0.0/10}
+      ports:
+        - {port: 443, protocol: TCP}
+        - {port: 6443, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+{{- end }}
+{{- if .Values.litellm.manageNetworkPolicy }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-litellm
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml .Values.litellm.podLabels | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: agui-harness-control
+        - podSelector:
+            matchLabels:
+              app: agui-harness-runner
+        - podSelector:
+            matchLabels:
+              app: agui-harness-worker
+      ports:
+        - {port: 4000, protocol: TCP}
+        - {port: 8000, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+{{- end }}

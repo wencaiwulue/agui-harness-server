@@ -1,0 +1,170 @@
+control:
+  replicaCount: 2
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app: agui-harness-control
+            topologyKey: kubernetes.io/hostname
+
+worker:
+  enabled: true
+  replicaCount: 2
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector:
+              matchLabels:
+                app: agui-harness-worker
+            topologyKey: kubernetes.io/hostname
+
+alwaysOn:
+  enabled: true
+
+database:
+  type: postgres
+
+cnpg:
+  enabled: true
+  instances: 2
+
+temporal:
+  enabled: true
+  server:
+    image:
+      repository: temporalio/server
+      tag: 1.29.1
+      pullPolicy: IfNotPresent
+    config:
+      persistence:
+        default:
+          driver: sql
+          sql:
+            driver: postgres12
+            host: agui-postgres-rw
+            port: 5432
+            database: temporal
+            user: temporal
+            existingSecret: agui-postgres-credentials
+            maxConns: 20
+            maxConnLifetime: 1h
+            tls:
+              enabled: true
+              enableHostVerification: true
+              serverName: agui-postgres-rw
+              caFile: /etc/temporal/certs/ca.crt
+        visibility:
+          driver: sql
+          sql:
+            driver: postgres12
+            host: agui-postgres-rw
+            port: 5432
+            database: temporal_visibility
+            user: temporal
+            existingSecret: agui-postgres-credentials
+            maxConns: 20
+            maxConnLifetime: 1h
+            tls:
+              enabled: true
+              enableHostVerification: true
+              serverName: agui-postgres-rw
+              caFile: /etc/temporal/certs/ca.crt
+    additionalVolumes:
+      - name: postgres-ca
+        secret:
+          secretName: agui-postgres-ca
+          items:
+            - key: ca.crt
+              path: ca.crt
+    additionalVolumeMounts:
+      - name: postgres-ca
+        mountPath: /etc/temporal/certs
+        readOnly: true
+    frontend:
+      replicaCount: 2
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: temporal
+                    app.kubernetes.io/component: frontend
+                topologyKey: kubernetes.io/hostname
+    history:
+      replicaCount: 2
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: temporal
+                    app.kubernetes.io/component: history
+                topologyKey: kubernetes.io/hostname
+    matching:
+      replicaCount: 2
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: temporal
+                    app.kubernetes.io/component: matching
+                topologyKey: kubernetes.io/hostname
+    worker:
+      replicaCount: 2
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: temporal
+                    app.kubernetes.io/component: worker
+                topologyKey: kubernetes.io/hostname
+  web:
+    enabled: false
+  admintools:
+    enabled: false
+    image:
+      repository: temporalio/admin-tools
+      tag: 1.29.1-tctl-1.18.4-cli-1.5.0
+      pullPolicy: IfNotPresent
+  schema:
+    createDatabase:
+      enabled: false
+    setup:
+      enabled: true
+      backoffLimit: 100
+    update:
+      enabled: true
+      backoffLimit: 100
+  cassandra:
+    enabled: false
+  mysql:
+    enabled: false
+  postgresql:
+    enabled: false
+  elasticsearch:
+    enabled: false
+  prometheus:
+    enabled: false
+  grafana:
+    enabled: false
+  dynamicConfig:
+    values:
+      history.persistenceMaxQPS: 3000
+      frontend.persistenceMaxQPS: 3000
+      frontend.historyMaxQPS: 3000
+      frontend.throttledLogRPS: 20

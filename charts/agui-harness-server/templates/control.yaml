@@ -1,0 +1,132 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agui-harness-server.controlName" . }}
+  labels:
+    app: agui-harness-control
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.control.replicaCount }}
+  selector:
+    matchLabels:
+      app: agui-harness-control
+  template:
+    metadata:
+      labels:
+        app: agui-harness-control
+        {{- include "agui-harness-server.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "agui-harness-server.fullname" . }}
+      automountServiceAccountToken: true
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- toYaml .Values.control.affinity | nindent 8 }}
+      containers:
+        - name: control
+          image: {{ include "agui-harness-server.image" .Values.images.control | quote }}
+          imagePullPolicy: {{ .Values.images.control.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: AH_DATABASE_URL
+              {{- if eq .Values.database.type "postgres" }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.urlKey }}
+              {{- else }}
+              value: {{ include "agui-harness-server.databaseUrl" . | quote }}
+              {{- end }}
+            - name: AH_LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.litellm.existingSecret }}
+                  key: {{ .Values.litellm.masterKeyKey }}
+            - name: AH_LITELLM_BASE_URL
+              value: {{ .Values.litellm.baseUrl | quote }}
+            - name: AH_RUNNER_IMAGE
+              value: {{ include "agui-harness-server.image" .Values.images.runner | quote }}
+            - name: AH_PVC_PREFIX
+              value: {{ .Values.workspaces.pvcPrefix | quote }}
+            - name: AH_RUNTIME_CLASS_NAME
+              value: {{ .Values.runtimeClass.name | quote }}
+            - name: AH_ENGINE_MODELS
+              value: {{ .Values.engineModels | toJson | quote }}
+            - name: AH_K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: AH_ALWAYS_ON_ENABLED
+              value: {{ .Values.alwaysOn.enabled | quote }}
+            - name: AH_EMBEDDING_DIMENSIONS
+              value: {{ .Values.memory.embeddingDimensions | quote }}
+            {{- if .Values.alwaysOn.enabled }}
+            - name: AH_TEMPORAL_HOST
+              value: {{ include "agui-harness-server.temporalHost" . | quote }}
+            - name: AH_TEMPORAL_NAMESPACE
+              value: {{ .Values.alwaysOn.temporalNamespace | quote }}
+            - name: AH_TEMPORAL_TASK_QUEUE
+              value: {{ .Values.alwaysOn.taskQueue | quote }}
+            {{- end }}
+            {{- if .Values.webhookSources.existingSecret }}
+            - name: AH_WEBHOOK_SOURCES
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.webhookSources.existingSecret }}
+                  key: {{ .Values.webhookSources.key }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.control.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if eq .Values.database.type "sqlite" }}
+            - name: db
+              mountPath: /data
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if eq .Values.database.type "sqlite" }}
+        - name: db
+          persistentVolumeClaim:
+            claimName: {{ include "agui-harness-server.fullname" . }}-db
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agui-harness-server.controlName" . }}
+  labels:
+    app: agui-harness-control
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.control.service.type }}
+  selector:
+    app: agui-harness-control
+  ports:
+    - name: http
+      port: {{ .Values.control.service.port }}
+      targetPort: http

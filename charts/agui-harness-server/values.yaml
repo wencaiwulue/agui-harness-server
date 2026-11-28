@@ -1,0 +1,148 @@
+nameOverride: ""
+fullnameOverride: ""
+imagePullSecrets: []
+
+images:
+  control:
+    registry: ""
+    repository: agui-harness-control
+    tag: local
+    pullPolicy: IfNotPresent
+  runner:
+    registry: ""
+    repository: agui-harness-runner
+    tag: local
+    pullPolicy: IfNotPresent
+  postgresBootstrap:
+    registry: docker.io
+    repository: library/postgres
+    tag: 16-alpine
+    pullPolicy: IfNotPresent
+  temporalAdmin:
+    registry: docker.io
+    repository: temporalio/admin-tools
+    tag: 1.29.1-tctl-1.18.4-cli-1.5.0
+    pullPolicy: IfNotPresent
+  cnpg:
+    registry: ghcr.io
+    repository: cloudnative-pg/postgresql
+    tag: 18.7-system-trixie
+    pullPolicy: IfNotPresent
+
+control:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  service:
+    type: ClusterIP
+    port: 8000
+  ingressFrom:
+    - app: auth-gateway
+    - app: agui-harness-runner
+  affinity: {}
+
+worker:
+  enabled: false
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+alwaysOn:
+  enabled: false
+  temporalHost: ""
+  temporalNamespace: default
+  taskQueue: agui-harness
+
+memory:
+  embeddingDimensions: 1024
+
+database:
+  type: sqlite
+  existingSecret: agui-postgres-credentials
+  urlKey: database-url
+  sqlite:
+    size: 1Gi
+    storageClass: ""
+
+litellm:
+  baseUrl: http://litellm:4000
+  existingSecret: agui-litellm-credentials
+  masterKeyKey: master-key
+  podLabels:
+    app: litellm
+  manageNetworkPolicy: true
+
+runtimeClass:
+  enabled: true
+  name: gvisor
+  handler: runsc
+
+workspaces:
+  pvcPrefix: ah-user
+  users: []
+  size: 1Gi
+  storageClass: ""
+
+engineModels:
+  claude_code: [claude-default]
+  codex: [codex-default]
+
+webhookSources:
+  existingSecret: ""
+  key: config
+
+cnpg:
+  enabled: false
+  clusterName: agui-postgres
+  instances: 2
+  database: agui_harness
+  owner: agui
+  ownerSecret: agui-postgres-credentials
+  superuserSecret: agui-postgres-superuser
+  storageSize: 10Gi
+  storageClass: ""
+  cnpgSystemNamespace: cnpg-system
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  bootstrap:
+    enabled: true
+    temporalUser: temporal
+    temporalPasswordSecret: agui-postgres-credentials
+    temporalPasswordKey: password
+
+temporal:
+  enabled: false
+  bootstrap:
+    enabled: true
+    retries: 30
+    retryDelaySeconds: 2
+    backoffLimit: 0
+    retention: 30d

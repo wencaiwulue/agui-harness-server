@@ -1,0 +1,59 @@
+{{- if and .Values.temporal.enabled .Values.temporal.bootstrap.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "agui-harness-server.fullname" . }}-temporal-namespace
+  labels:
+    {{- include "agui-harness-server.labels" . | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.temporal.bootstrap.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        app: {{ include "agui-harness-server.fullname" . }}-temporal-namespace
+        app.kubernetes.io/name: temporal
+        app.kubernetes.io/component: frontend
+    spec:
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: bootstrap
+          image: {{ include "agui-harness-server.image" .Values.images.temporalAdmin | quote }}
+          imagePullPolicy: {{ .Values.images.temporalAdmin.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              ready=0
+              for i in $(seq 1 {{ .Values.temporal.bootstrap.retries }}); do
+                if tctl --address {{ include "agui-harness-server.temporalHost" . }} namespace list 2>/dev/null; then
+                  ready=1
+                  break
+                fi
+                sleep {{ .Values.temporal.bootstrap.retryDelaySeconds }}
+              done
+              if [ "$ready" -ne 1 ]; then
+                echo "Temporal frontend unreachable"
+                exit 1
+              fi
+              if tctl --address {{ include "agui-harness-server.temporalHost" . }} namespace describe {{ .Values.alwaysOn.temporalNamespace }} 2>/dev/null; then
+                exit 0
+              fi
+              tctl --address {{ include "agui-harness-server.temporalHost" . }} namespace register {{ .Values.alwaysOn.temporalNamespace }} --retention {{ .Values.temporal.bootstrap.retention }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
