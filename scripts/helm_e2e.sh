@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+REPO_ROOT=$(pwd)
+CLUSTER="agui-harness-e2e"
+NAMESPACE="agui-harness-e2e"
+KUBECONFIG=$(mktemp)
+export KUBECONFIG
+FORWARD_PID=""
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/agui-harness-e2e"
+mkdir -p "$CACHE_DIR"
+BIN_DIR=$(mktemp -d "$CACHE_DIR/helm-kind.XXXXXX")
+
+cleanup() {
+  set +e
+  if [ -n "$FORWARD_PID" ]; then
+    kill "$FORWARD_PID" 2>/dev/null || true
+  fi
+  if [[ "${KEEP_KIND:-0}" != "1" ]]; then
+    kubectl --kubeconfig "$KUBECONFIG" delete namespace "$NAMESPACE" --ignore-not-found=true --wait=false 2>/dev/null
+    kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" 2>/dev/null
+    rm -f "$KUBECONFIG"
+    rm -rf "$BIN_DIR"
+  else
+    echo "Preserved kind assets in $BIN_DIR and kubeconfig $KUBECONFIG"
+  fi
+}
+trap cleanup EXIT
+
+cd "$BIN_DIR"
+GVISOR_URL=${GVISOR_URL:-https://github.com/google/gvisor/releases/download/release-20261109.0/gvisor-aarch64.tar.zstd}
+if [[ -n "${GVISOR_TARBALL:-}" ]]; then
+  cp "$GVISOR_TARBALL" gvisor.tar.zstd
+else
+  "$REPO_ROOT/.venv/bin/python" "$REPO_ROOT/scripts/download_file.py" "$GVISOR_URL" gvisor.tar.zstd
+fi
+tar -xf gvisor.tar.zstd
+chmod +x runsc containerd-shim-runsc-v1
+sed -e "s|RUNSC_PATH|$BIN_DIR/runsc|" -e "s|RUNSC_SHIM_PATH|$BIN_DIR/containerd-shim-runsc-v1|" -e "s|GVISOR_BIN_PATH|$BIN_DIR/gvisor-bin|" "$REPO_ROOT/deploy/kind-gvisor.yaml" > "$BIN_DIR/kind.yaml"
+kind create cluster --name "$CLUSTER" --config "$BIN_DIR/kind.yaml" --kubeconfig "$KUBECONFIG"
+
+cd "$REPO_ROOT"
+if [[ "${SKIP_IMAGE_BUILD:-0}" != "1" ]]; then
+  docker build --pull=false -f deploy/control-plane.Dockerfile -t agui-harness-control:local .
+  docker build --pull=false -f deploy/runner.Dockerfile -t agui-harness-runner:local .
+fi
+kind load docker-image --name "$CLUSTER" agui-harness-control:local agui-harness-runner:local
+
+kubectl --kubeconfig "$KUBECONFIG" create namespace "$NAMESPACE"
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" apply -f deploy/mock-upstream.yaml
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" create secret generic agui-litellm-credentials --from-literal=master-key=mock-master
+
+helm dependency build charts/agui-harness-server
+helm lint charts/agui-harness-server
+HELM_ARGS=(
+  --set fullnameOverride=agui-harness
+  --set 'workspaces.users={e2e,live-test}'
+  --set litellm.baseUrl=http://litellm:4000
+)
+helm upgrade --install agui charts/agui-harness-server -n "$NAMESPACE" --wait --timeout=300s "${HELM_ARGS[@]}"
+# Reapplying the same release must be an idempotent upgrade.
+helm upgrade agui charts/agui-harness-server -n "$NAMESPACE" --wait --timeout=300s "${HELM_ARGS[@]}"
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/agui-harness-control --timeout=180s
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/litellm --timeout=180s
+
+# The optional China profile must render all public dependency mirrors.
+helm template agui charts/agui-harness-server \
+  -f charts/agui-harness-server/values-ha.yaml \
+  -f charts/agui-harness-server/values-china.yaml > "$BIN_DIR/china.yaml"
+grep -q 'docker.m.daocloud.io/temporalio/server:1.29.1' "$BIN_DIR/china.yaml"
+grep -q 'ghcr.m.daocloud.io/cloudnative-pg/postgresql:18.7-system-trixie' "$BIN_DIR/china.yaml"
+if [[ "${PULL_MIRROR_IMAGES:-0}" == "1" ]]; then
+  docker pull docker.m.daocloud.io/temporalio/server:1.29.1
+  docker pull docker.m.daocloud.io/library/postgres:16-alpine
+  docker pull ghcr.m.daocloud.io/cloudnative-pg/postgresql:18.7-system-trixie
+fi
+
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" port-forward deployment/agui-harness-control 18000:8000 &
+FORWARD_PID=$!
+for _ in {1..30}; do
+  if env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy curl -fsS --max-time 2 http://127.0.0.1:18000/healthz >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy \
+  AH_TEST_BASE_URL=http://127.0.0.1:18000 NAMESPACE="$NAMESPACE" \
+  .venv/bin/python -m pytest tests/e2e/test_cluster_smoke.py -v
