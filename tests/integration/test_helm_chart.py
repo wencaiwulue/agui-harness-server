@@ -1,0 +1,149 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+CHART = ROOT / "charts" / "agui-harness-server"
+
+
+def helm_template(*values_files: str, settings: tuple[str, ...] = ()) -> tuple[str, list[dict]]:
+    command = ["helm", "template", "agui", str(CHART)]
+    for values_file in values_files:
+        command.extend(["-f", str(CHART / values_file)])
+    for setting in settings:
+        command.extend(["--set", setting])
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return result.stdout, [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+
+@pytest.fixture(scope="module")
+def default_chart():
+    return helm_template()
+
+
+@pytest.fixture(scope="module")
+def ha_chart():
+    return helm_template("values-ha.yaml")
+
+
+@pytest.fixture(scope="module")
+def china_chart():
+    return helm_template("values-ha.yaml", "values-china.yaml")
+
+
+def by_kind(documents, kind):
+    return [doc for doc in documents if doc["kind"] == kind]
+
+
+def env_value(container, name):
+    return next(env for env in container["env"] if env["name"] == name)
+
+
+def test_default_profile_is_single_replica_and_always_on_disabled(default_chart):
+    raw, documents = default_chart
+    control = next(
+        doc for doc in by_kind(documents, "Deployment")
+        if doc["metadata"]["labels"].get("app") == "agui-harness-control"
+    )
+    assert control["spec"]["replicas"] == 1
+    container = control["spec"]["template"]["spec"]["containers"][0]
+    assert env_value(container, "AH_ALWAYS_ON_ENABLED")["value"] == "false"
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    assert not any(doc["metadata"]["labels"].get("app") == "agui-harness-worker" for doc in by_kind(documents, "Deployment"))
+    assert not by_kind(documents, "Cluster")
+    assert len(by_kind(documents, "PersistentVolumeClaim")) == 1
+    assert by_kind(documents, "RuntimeClass")[0]["handler"] == "runsc"
+    assert "mock-master" not in raw
+    assert "change-me" not in raw
+    assert "live-master" not in raw
+
+
+def test_ha_profile_has_synchronous_database_and_two_replicas(ha_chart):
+    raw, documents = ha_chart
+    deployments = by_kind(documents, "Deployment")
+    for component in ("agui-harness-control", "agui-harness-worker"):
+        deployment = next(doc for doc in deployments if doc["metadata"]["labels"].get("app") == component)
+        assert deployment["spec"]["replicas"] == 2
+    cluster = by_kind(documents, "Cluster")[0]
+    assert cluster["spec"]["instances"] == 2
+    assert cluster["spec"]["postgresql"]["synchronous"] == {
+        "method": "any", "number": 1, "dataDurability": "required"
+    }
+    temporal_deployments = [
+        doc for doc in deployments
+        if doc["metadata"]["labels"].get("app.kubernetes.io/name") == "temporal"
+    ]
+    assert temporal_deployments
+    assert all(doc["spec"]["replicas"] >= 2 for doc in temporal_deployments)
+    assert not by_kind(documents, "Secret")
+    assert "mock-master" not in raw
+    assert "change-me" not in raw
+    assert "live-master" not in raw
+    jobs = by_kind(documents, "Job")
+    namespace_job = next(job for job in jobs if "temporal-namespace" in job["metadata"]["name"])
+    pod_labels = namespace_job["spec"]["template"]["metadata"]["labels"]
+    assert pod_labels["app.kubernetes.io/name"] == "temporal"
+    assert pod_labels["app.kubernetes.io/component"] == "frontend"
+
+
+def test_default_deny_and_scoped_network_policies(ha_chart):
+    _, documents = ha_chart
+    policies = by_kind(documents, "NetworkPolicy")
+    assert any(doc["spec"]["podSelector"] == {} for doc in policies)
+    runner = next(doc for doc in policies if doc["spec"]["podSelector"].get("matchLabels", {}).get("app") == "agui-harness-runner")
+    assert runner["spec"]["ingress"][0]["ports"] == [{"port": 8080, "protocol": "TCP"}]
+    worker = next(doc for doc in policies if doc["spec"]["podSelector"].get("matchLabels", {}).get("app") == "agui-harness-worker")
+    assert any(rule.get("ports") == [{"port": 8080, "protocol": "TCP"}] for rule in worker["spec"]["egress"])
+    for policy in policies:
+        rendered = yaml.safe_dump(policy)
+        assert "0.0.0.0/0" not in rendered
+
+
+def test_china_profile_changes_public_dependencies_only(china_chart):
+    raw, _ = china_chart
+    assert "docker.m.daocloud.io/temporalio/server:1.29.1" in raw
+    assert "docker.m.daocloud.io/temporalio/admin-tools" in raw
+    assert "docker.m.daocloud.io/library/postgres:16-alpine" in raw
+    assert "ghcr.m.daocloud.io/cloudnative-pg/postgresql:18.7-system-trixie" in raw
+    assert 'image: "agui-harness-control:local"' in raw
+    assert 'image: "agui-harness-runner:local"' in raw
+
+
+def test_private_registry_and_pull_secrets_are_configurable():
+    _, documents = helm_template(settings=(
+        "images.control.registry=registry.cn-hangzhou.aliyuncs.com/example",
+        "images.runner.registry=registry.cn-hangzhou.aliyuncs.com/example",
+        "imagePullSecrets[0].name=registry-credentials",
+    ))
+    control = next(doc for doc in by_kind(documents, "Deployment") if doc["metadata"]["labels"].get("app") == "agui-harness-control")
+    pod = control["spec"]["template"]["spec"]
+    assert pod["imagePullSecrets"] == [{"name": "registry-credentials"}]
+    assert pod["containers"][0]["image"] == "registry.cn-hangzhou.aliyuncs.com/example/agui-harness-control:local"
+    runner_env = env_value(pod["containers"][0], "AH_RUNNER_IMAGE")
+    assert runner_env["value"] == "registry.cn-hangzhou.aliyuncs.com/example/agui-harness-runner:local"
+
+
+def test_explicit_workspace_users_create_only_requested_pvcs():
+    _, documents = helm_template(settings=("workspaces.users[0]=alice", "workspaces.users[1]=bob"))
+    names = {doc["metadata"]["name"] for doc in by_kind(documents, "PersistentVolumeClaim")}
+    assert "ah-user-alice" in names
+    assert "ah-user-bob" in names
+    assert not any("live-test" in name or name.endswith("-e2e") for name in names)
+
+
+@pytest.mark.parametrize("settings", [
+    ("alwaysOn.enabled=true", "worker.enabled=true"),
+    ("workspaces.users[0]=invalid_user",),
+])
+def test_invalid_values_fail_schema_validation(settings):
+    command = ["helm", "template", "agui", str(CHART)]
+    for setting in settings:
+        command.extend(["--set", setting])
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "values don't meet the specifications" in result.stderr
