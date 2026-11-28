@@ -1,5 +1,7 @@
 # AG-UI Harness Server
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 FastAPI service that exposes Claude Code and Codex through one AG-UI-over-SSE API. It provides tenant-scoped threads and runs, persisted event history, idempotent execution, and AG-UI interrupt/resume approvals. Real harness processes run in short-lived gVisor Pods and receive scoped LiteLLM virtual keys rather than upstream keys.
 
 ## Requirements
