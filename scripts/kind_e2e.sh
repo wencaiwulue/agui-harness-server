@@ -33,7 +33,12 @@ trap cleanup EXIT
 
 echo "Downloading gVisor tarball..."
 cd "$BIN_DIR"
-GVISOR_URL=${GVISOR_URL:-https://github.com/google/gvisor/releases/download/release-20261109.0/gvisor-aarch64.tar.zstd}
+case "$(uname -m)" in
+  x86_64) GVISOR_ARCH=x86_64 ;;
+  arm64|aarch64) GVISOR_ARCH=aarch64 ;;
+  *) echo "Unsupported gVisor architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+GVISOR_URL=${GVISOR_URL:-https://github.com/google/gvisor/releases/download/release-20261109.0/gvisor-${GVISOR_ARCH}.tar.zstd}
 if [[ -n "${GVISOR_TARBALL:-}" ]]; then
   cp "$GVISOR_TARBALL" gvisor.tar.zstd
 else
