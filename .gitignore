@@ -12,4 +12,5 @@ __pycache__/
 *.egg-info/
 build/
 wheelhouse/
+wheelhouse-*/
 deploy/codex-*.tar.gz
