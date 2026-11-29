@@ -59,11 +59,11 @@ jobs:
           import subprocess
 
           tag = os.environ["RELEASE_TAG"]
+          # Docker tags cannot represent SemVer build metadata's '+'.
           pattern = (
               r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
               r"(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
               r"(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?"
-              r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?"
           )
           if re.fullmatch(pattern, tag) is None:
               raise SystemExit(f"Invalid semantic version tag: {tag}")

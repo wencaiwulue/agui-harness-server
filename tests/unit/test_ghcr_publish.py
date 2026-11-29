@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -75,3 +78,20 @@ def test_release_tags_oci_revision_and_post_push_smoke():
     assert "import agui_harness.api.app" in smoke
     assert "import agui_harness.runner.app" in smoke
     assert '--entrypoint codex "$image" --version' in smoke
+
+
+def test_release_validation_rejects_docker_incompatible_build_metadata(tmp_path):
+    workflow = load_workflow()
+    validation = get_step(workflow, "Validate release tag")["run"]
+    python_code = validation.split("python - <<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    result = subprocess.run(
+        [sys.executable, "-"],
+        input=python_code,
+        text=True,
+        capture_output=True,
+        cwd=tmp_path,
+        env={**os.environ, "RELEASE_TAG": "v0.0.1+build.1"},
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Invalid semantic version tag" in result.stderr
