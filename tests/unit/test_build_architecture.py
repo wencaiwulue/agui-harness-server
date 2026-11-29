@@ -72,3 +72,11 @@ def test_codex_download_uses_official_architecture_names():
         filename = f"codex-{asset_arch}-unknown-linux-musl.tar.gz"
         assert url.endswith(f"/{filename}")
         assert path == module.DEPLOY_DIR / filename
+
+
+def test_helm_e2e_explicitly_uses_local_application_images():
+    content = (ROOT / "scripts" / "helm_e2e.sh").read_text()
+    for component in ("control", "runner"):
+        assert f"--set images.{component}.registry=" in content
+        assert f"--set images.{component}.repository=agui-harness-{component}" in content
+        assert f"--set images.{component}.tag=local" in content
