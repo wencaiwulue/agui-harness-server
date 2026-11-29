@@ -1,0 +1,142 @@
+name: Publish container images
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish (for example v0.0.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ghcr-${{ github.repository }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish ${{ matrix.component }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: control
+            dockerfile: deploy/control-plane.Dockerfile
+            image: ghcr.io/wencaiwulue/harness-server-control
+          - component: runner
+            dockerfile: deploy/runner.Dockerfile
+            image: ghcr.io/wencaiwulue/harness-server-runner
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate release tag
+        id: release
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          tag = os.environ["RELEASE_TAG"]
+          # Docker tags cannot represent SemVer build metadata's '+'.
+          pattern = (
+              r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+              r"(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+              r"(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?"
+          )
+          if re.fullmatch(pattern, tag) is None:
+              raise SystemExit(f"Invalid semantic version tag: {tag}")
+          tags = subprocess.check_output(
+              ["git", "tag", "--points-at", "HEAD"], text=True
+          ).splitlines()
+          if tag not in tags:
+              raise SystemExit(f"Tag {tag} does not point at checked-out HEAD")
+          print(f"Validated {tag} at {subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()}")
+          PY
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare offline build assets
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install httpx==0.28.1
+          python scripts/prepare-build-assets.py --arch arm64
+          python scripts/prepare-build-assets.py --arch amd64
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ matrix.image }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
+            type=raw,value=${{ env.RELEASE_TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.revision }}
+            org.opencontainers.image.licenses=NOASSERTION
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Verify published image
+        run: |
+          image="${{ matrix.image }}:${RELEASE_TAG}"
+          docker buildx imagetools inspect "$image" > /tmp/image-manifest.txt
+          grep -q 'linux/amd64' /tmp/image-manifest.txt
+          grep -q 'linux/arm64' /tmp/image-manifest.txt
+          docker pull --platform linux/amd64 "$image"
+          if [[ "${{ matrix.component }}" == "control" ]]; then
+            docker run --rm --platform linux/amd64 --entrypoint python "$image" \
+              -c 'import agui_harness.api.app; import agui_harness.runner.app'
+          else
+            docker run --rm --platform linux/amd64 --entrypoint python "$image" \
+              -c 'import agui_harness.runner.app'
+            docker run --rm --platform linux/amd64 --entrypoint codex "$image" --version
+          fi

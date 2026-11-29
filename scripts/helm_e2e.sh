@@ -64,6 +64,12 @@ HELM_ARGS=(
   --set fullnameOverride=agui-harness
   --set 'workspaces.users={e2e,live-test}'
   --set litellm.baseUrl=http://litellm:4000
+  --set images.control.registry=
+  --set images.control.repository=agui-harness-control
+  --set images.control.tag=local
+  --set images.runner.registry=
+  --set images.runner.repository=agui-harness-runner
+  --set images.runner.tag=local
 )
 helm upgrade --install agui charts/agui-harness-server -n "$NAMESPACE" --timeout=300s "${HELM_ARGS[@]}"
 # Reapplying the same release must be an idempotent upgrade.

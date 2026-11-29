@@ -62,4 +62,21 @@ def test_ci_starts_kubernetes_and_runs_linux_integration_and_e2e():
 def test_prepare_always_creates_default_wheelhouse():
     source = (ROOT / "scripts" / "prepare-build-assets.py").read_text()
     assert 'WHEELHOUSE_DIR.mkdir(parents=True, exist_ok=True)' in source
-    assert 'f"codex-{download_arch}-unknown-linux-musl.tar.gz"' in source
+    assert "download_file(codex_url, codex_path)" in source
+
+
+def test_codex_download_uses_official_architecture_names():
+    expected = {"arm64": "aarch64", "amd64": "x86_64"}
+    for arch, asset_arch in expected.items():
+        url, path = module.get_codex_asset(arch)
+        filename = f"codex-{asset_arch}-unknown-linux-musl.tar.gz"
+        assert url.endswith(f"/{filename}")
+        assert path == module.DEPLOY_DIR / filename
+
+
+def test_helm_e2e_explicitly_uses_local_application_images():
+    content = (ROOT / "scripts" / "helm_e2e.sh").read_text()
+    for component in ("control", "runner"):
+        assert f"--set images.{component}.registry=" in content
+        assert f"--set images.{component}.repository=agui-harness-{component}" in content
+        assert f"--set images.{component}.tag=local" in content

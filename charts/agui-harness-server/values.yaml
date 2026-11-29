@@ -4,14 +4,14 @@ imagePullSecrets: []
 
 images:
   control:
-    registry: ""
-    repository: agui-harness-control
-    tag: local
+    registry: ghcr.io
+    repository: wencaiwulue/harness-server-control
+    tag: 0.0.1
     pullPolicy: IfNotPresent
   runner:
-    registry: ""
-    repository: agui-harness-runner
-    tag: local
+    registry: ghcr.io
+    repository: wencaiwulue/harness-server-runner
+    tag: 0.0.1
     pullPolicy: IfNotPresent
   postgresBootstrap:
     registry: docker.io

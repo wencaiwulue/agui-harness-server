@@ -63,6 +63,19 @@ def test_default_profile_is_single_replica_and_always_on_disabled(default_chart)
     assert "live-master" not in raw
 
 
+def test_default_profile_uses_published_ghcr_images(default_chart):
+    _, documents = default_chart
+    control = next(
+        doc for doc in by_kind(documents, "Deployment")
+        if doc["metadata"]["labels"].get("app") == "agui-harness-control"
+    )
+    container = control["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == "ghcr.io/wencaiwulue/harness-server-control:0.0.1"
+    assert env_value(container, "AH_RUNNER_IMAGE")["value"] == (
+        "ghcr.io/wencaiwulue/harness-server-runner:0.0.1"
+    )
+
+
 def test_ha_profile_has_synchronous_database_and_two_replicas(ha_chart):
     raw, documents = ha_chart
     deployments = by_kind(documents, "Deployment")
@@ -114,8 +127,8 @@ def test_china_profile_changes_public_dependencies_only(china_chart):
     assert "docker.m.daocloud.io/temporalio/admin-tools" in raw
     assert "docker.m.daocloud.io/library/postgres:16-alpine" in raw
     assert "ghcr.m.daocloud.io/cloudnative-pg/postgresql:18.7-system-trixie" in raw
-    assert 'image: "agui-harness-control:local"' in raw
-    assert 'image: "agui-harness-runner:local"' in raw
+    assert 'image: "ghcr.io/wencaiwulue/harness-server-control:0.0.1"' in raw
+    assert 'image: "ghcr.io/wencaiwulue/harness-server-runner:0.0.1"' in raw
 
 
 def test_private_registry_and_pull_secrets_are_configurable():
@@ -127,9 +140,13 @@ def test_private_registry_and_pull_secrets_are_configurable():
     control = next(doc for doc in by_kind(documents, "Deployment") if doc["metadata"]["labels"].get("app") == "agui-harness-control")
     pod = control["spec"]["template"]["spec"]
     assert pod["imagePullSecrets"] == [{"name": "registry-credentials"}]
-    assert pod["containers"][0]["image"] == "registry.cn-hangzhou.aliyuncs.com/example/agui-harness-control:local"
+    assert pod["containers"][0]["image"] == (
+        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-control:0.0.1"
+    )
     runner_env = env_value(pod["containers"][0], "AH_RUNNER_IMAGE")
-    assert runner_env["value"] == "registry.cn-hangzhou.aliyuncs.com/example/agui-harness-runner:local"
+    assert runner_env["value"] == (
+        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-runner:0.0.1"
+    )
 
 
 def test_explicit_workspace_users_create_only_requested_pvcs():
@@ -151,3 +168,12 @@ def test_invalid_values_fail_schema_validation(settings):
     result = subprocess.run(command, check=False, capture_output=True, text=True)
     assert result.returncode != 0
     assert "values don't meet the specifications" in result.stderr
+
+
+def test_chart_readme_documents_ghcr_and_public_package_setup():
+    text = (CHART / "README.md").read_text()
+    assert "ghcr.io/wencaiwulue/harness-server-control" in text
+    assert "ghcr.io/wencaiwulue/harness-server-runner" in text
+    assert "gh workflow run docker-publish.yml --repo wencaiwulue/harness-server -f tag=v0.0.1" in text
+    assert "Package settings" in text
+    assert "private by default" in text
