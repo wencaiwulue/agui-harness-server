@@ -168,3 +168,12 @@ def test_invalid_values_fail_schema_validation(settings):
     result = subprocess.run(command, check=False, capture_output=True, text=True)
     assert result.returncode != 0
     assert "values don't meet the specifications" in result.stderr
+
+
+def test_chart_readme_documents_ghcr_and_public_package_setup():
+    text = (CHART / "README.md").read_text()
+    assert "ghcr.io/wencaiwulue/harness-server-control" in text
+    assert "ghcr.io/wencaiwulue/harness-server-runner" in text
+    assert "gh workflow run docker-publish.yml --repo wencaiwulue/harness-server -f tag=v0.0.1" in text
+    assert "Package settings" in text
+    assert "private by default" in text

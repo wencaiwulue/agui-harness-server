@@ -118,6 +118,23 @@ curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
 
 A maintainable Chart is available at [`charts/agui-harness-server`](charts/agui-harness-server/README.md). It supports single-replica SQLite mode, optional Temporal/CNPG HA, private registries and a domestic mirror profile.
 
+### Published GHCR images
+
+| Component | Image |
+|---|---|
+| Control plane and Temporal Worker | `ghcr.io/wencaiwulue/harness-server-control` |
+| Ephemeral Harness Runner | `ghcr.io/wencaiwulue/harness-server-runner` |
+
+Both images support `linux/amd64` and `linux/arm64`. Stable version tags publish both `0.0.1`-style and `v0.0.1`-style tags and move `latest`; prereleases do not move `latest`. Pin an explicit version for production rather than relying on `latest`.
+
+After the workflow reaches the default branch, maintainers can backfill the existing release without moving its tag:
+
+```bash
+gh workflow run docker-publish.yml --repo wencaiwulue/harness-server -f tag=v0.0.1
+```
+
+New GHCR packages are private by default. After the first successful publish, maintainers must open each package's **Package settings** and set visibility to **Public**, as approved for this project. GitHub states that a public package cannot be switched back to private. Anonymous pulls are supported only after this one-time visibility change.
+
 ```bash
 helm repo add temporal https://go.temporal.io/helm-charts --force-update
 helm repo update temporal

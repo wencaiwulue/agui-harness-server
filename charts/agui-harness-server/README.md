@@ -8,7 +8,7 @@ Installs the FastAPI control plane, gVisor Runner RBAC/security resources, and o
 - `runsc` installed on worker nodes. The default RuntimeClass is `gvisor`; set `runtimeClass.*` if your installation differs.
 - A namespace-reachable LiteLLM service (default `http://litellm:4000`) with pods matching `litellm.podLabels`. Real upstream credentials belong only in LiteLLM.
 - For `values-ha.yaml`: CloudNativePG operator and its `postgresql.cnpg.io/v1` CRD installed before this Chart.
-- Container images available to the cluster. The defaults are local kind images; production installations should set their own registry/repositories.
+- Application images default to public GHCR repositories for `linux/amd64` and `linux/arm64`; every image remains independently overridable for private registries and local testing.
 
 The Chart never creates mock upstream services and never stores plaintext upstream keys.
 
@@ -20,6 +20,21 @@ helm repo update temporal
 helm dependency build charts/agui-harness-server
 helm lint charts/agui-harness-server
 ```
+
+## Published application images
+
+- Control plane and Temporal Worker: `ghcr.io/wencaiwulue/harness-server-control`
+- Runner: `ghcr.io/wencaiwulue/harness-server-runner`
+
+Stable releases publish both version forms and `latest`; prereleases do not move `latest`. The Chart pins `0.0.1` rather than `latest`. Helm E2E overrides these defaults to local kind images.
+
+After the publishing workflow is merged, a maintainer can backfill the first release:
+
+```bash
+gh workflow run docker-publish.yml --repo wencaiwulue/harness-server -f tag=v0.0.1
+```
+
+GHCR packages are private by default, even when connected to a public repository. Open each package's **Package settings** and change visibility to **Public** after the first publish. This project explicitly chooses public images; GitHub does not allow changing them back to private. Verify unauthenticated pulls before claiming public availability.
 
 ## Required Secrets
 
@@ -146,8 +161,8 @@ Re-running `helm upgrade` is supported. Database and namespace bootstrap jobs ar
 
 | Value | Default | Purpose |
 |---|---|---|
-| `images.control.*` | local control image | API image and registry |
-| `images.runner.*` | local Runner image | Worker and ephemeral Runner image |
+| `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.0.1` | API image and registry |
+| `images.runner.*` | `ghcr.io/wencaiwulue/harness-server-runner:0.0.1` | Worker and ephemeral Runner image |
 | `control.replicaCount` | `1` | API replicas |
 | `worker.enabled` | `false` | Temporal Session Worker |
 | `alwaysOn.enabled` | `false` | Temporal-backed execution |

@@ -118,6 +118,23 @@ curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
 
 仓库提供可维护的 Chart：[`charts/agui-harness-server`](charts/agui-harness-server/README.md)。支持单副本 SQLite 模式、可选 Temporal/CNPG HA、私有 registry 和国内镜像源配置。
 
+### 已发布的 GHCR 镜像
+
+| 组件 | 镜像 |
+|---|---|
+| 控制面与 Temporal Worker | `ghcr.io/wencaiwulue/harness-server-control` |
+| 临时 Harness Runner | `ghcr.io/wencaiwulue/harness-server-runner` |
+
+两个镜像均支持 `linux/amd64` 和 `linux/arm64`。稳定版本同时发布 `0.0.1` 和 `v0.0.1` 形式的标签并更新 `latest`；预发布版本不会更新 `latest`。生产环境应固定明确版本，不要依赖 `latest`。
+
+工作流进入默认分支后，维护者可以补发已有版本，无需移动其 tag：
+
+```bash
+gh workflow run docker-publish.yml --repo wencaiwulue/harness-server -f tag=v0.0.1
+```
+
+新 GHCR Package 默认为私有。首次成功发布后，维护者必须打开每个 Package 的 **Package settings**，按本项目已确认的策略将可见性设置为 **Public**。GitHub 说明公开 Package 不能再改回私有。只有完成这一次性可见性设置后，才支持匿名拉取。
+
 ```bash
 helm repo add temporal https://go.temporal.io/helm-charts --force-update
 helm repo update temporal
