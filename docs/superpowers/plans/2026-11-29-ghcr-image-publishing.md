@@ -656,7 +656,7 @@ GHCR packages are private by default, even when connected to a public repository
 
 Update the first two rows of `## Important values` to:
 
-````markdown
+```markdown
 | `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.0.1` | API image and registry |
 | `images.runner.*` | `ghcr.io/wencaiwulue/harness-server-runner:0.0.1` | Worker and ephemeral Runner image |
 ```
