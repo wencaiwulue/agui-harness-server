@@ -160,6 +160,13 @@ def get_pypi_wheel_urls(arch: str = "arm64") -> list[tuple[str, Path, int]]:
     ]
 
 
+def get_codex_asset(arch: str) -> tuple[str, Path]:
+    """Return the official Codex tarball URL and local path for a Docker architecture."""
+    asset_arch = {"arm64": "aarch64", "amd64": "x86_64"}[arch]
+    filename = f"codex-{asset_arch}-unknown-linux-musl.tar.gz"
+    return CODEX_URL.format(arch=asset_arch), DEPLOY_DIR / filename
+
+
 def main() -> int:
     """Main function."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -174,8 +181,8 @@ def main() -> int:
     DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
 
     print("\n📦 Downloading Codex...")
-    download_arch = "x86_64" if args.arch == "amd64" else args.arch
-    download_file(CODEX_URL.format(arch=download_arch), DEPLOY_DIR / f"codex-{download_arch}-unknown-linux-musl.tar.gz")
+    codex_url, codex_path = get_codex_asset(args.arch)
+    download_file(codex_url, codex_path)
 
     # Download PyPI wheels
     print("\n📦 Downloading PyPI wheels...")
