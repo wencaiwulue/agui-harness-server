@@ -50,8 +50,9 @@ def test_matrix_permissions_assets_and_multiarch_build():
         ("runner", "deploy/runner.Dockerfile", "ghcr.io/wencaiwulue/harness-server-runner"),
     }
     assets = get_step(workflow, "Prepare offline build assets")["run"]
-    assert "python scripts/prepare-build-assets.py --arch arm64" in assets
-    assert "python scripts/prepare-build-assets.py --arch amd64" in assets
+    tool = '"$GITHUB_WORKSPACE/publishing-tools/scripts/prepare-build-assets.py"'
+    assert f"python {tool} --arch arm64" in assets
+    assert f"python {tool} --arch amd64" in assets
     login = get_step(workflow, "Log in to GHCR")
     assert login["with"]["password"] == "${{ secrets.GITHUB_TOKEN }}"
     assert "GHCR_PAT" not in WORKFLOW.read_text()
@@ -78,6 +79,27 @@ def test_release_tags_oci_revision_and_post_push_smoke():
     assert "import agui_harness.api.app" in smoke
     assert "import agui_harness.runner.app" in smoke
     assert '--entrypoint codex "$image" --version' in smoke
+
+
+def test_backfill_uses_publishing_tools_from_workflow_commit():
+    workflow = load_workflow()
+    tools = get_step(workflow, "Check out publishing tools")
+    assert tools["with"]["ref"] == "${{ github.sha }}"
+    assert tools["with"]["path"] == "publishing-tools"
+    assert tools["with"]["sparse-checkout"].strip() == "scripts/prepare-build-assets.py"
+    assert tools["with"]["sparse-checkout-cone-mode"] == "false"
+    release = get_step(workflow, "Check out release")
+    assert release["with"]["path"] == "release"
+    validation = get_step(workflow, "Validate release tag")
+    assert validation["working-directory"] == "release"
+    assets = get_step(workflow, "Prepare offline build assets")
+    assert assets["working-directory"] == "release"
+    tool = '"$GITHUB_WORKSPACE/publishing-tools/scripts/prepare-build-assets.py"'
+    assert f"python {tool} --arch arm64" in assets["run"]
+    assert f"python {tool} --arch amd64" in assets["run"]
+    build = get_step(workflow, "Build and push image")["with"]
+    assert build["context"] == "release"
+    assert build["file"] == "release/${{ matrix.dockerfile }}"
 
 
 def test_release_validation_rejects_docker_incompatible_build_metadata(tmp_path):
