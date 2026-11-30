@@ -244,7 +244,7 @@ class NativeSessionRow(SessionBase):
 class NativeEntryRow(SessionBase):
     __tablename__ = "native_session_entries"
 
-    id: Mapped[int] = mapped_column(BigInteger, Identity, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(128), nullable=False)
     project_key: Mapped[str] = mapped_column(String(200), nullable=False)
     session_id: Mapped[str] = mapped_column(String(36), nullable=False)
@@ -289,9 +289,10 @@ class PostgresSessionStore:
         if key["project_key"] != self.project_key:
             raise PermissionError("Session project scope does not match the authorized tenant scope")
         session_id = str(UUID(key["session_id"]))
-        if "subpath" in key and not key["subpath"]:
+        native_key = cast(SessionKey, key)
+        if "subpath" in native_key and not native_key["subpath"]:
             raise ValueError("Main transcript must omit subpath")
-        return session_id, key.get("subpath", "")
+        return session_id, native_key.get("subpath", "")
 
     def _session_scope(self, session_id: str):
         return (
