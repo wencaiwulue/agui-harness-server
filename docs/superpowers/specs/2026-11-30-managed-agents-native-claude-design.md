@@ -94,6 +94,7 @@ The Harness Worker runs Claude Code outside the Sandbox:
 - Disables local built-in tools with `tools=[]`.
 - Registers a fixed SDK MCP server whose tool callbacks call the Sandbox port.
 - Preserves native permission callbacks, repeated interrupt/resume, model budget limits, subagent transcripts and native context management.
+- Uses a stable, server-controlled virtual cwd because SDK `0.2.182` derives the Session Store `project_key` from `options.cwd`; the worker derives the scope with `project_key_for_directory` and never accepts an arbitrary user cwd.
 - Runs without user PVC mounts. Only a temporary local directory holds the SDK's secondary transcript copy.
 - Holds the scoped LiteLLM Virtual Key only in the Harness process environment/memory.
 - Uses the existing credential broker to obtain short-lived, run-scoped credentials without persisting them in Session entries, events, logs or workflow payloads.
