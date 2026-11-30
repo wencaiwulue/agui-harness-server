@@ -172,7 +172,7 @@ PREPARED -> DISPATCHED -> COMMITTED
 - If the result is committed before Harness loss, recovery replays that result without re-executing the tool.
 - A new generation may resume only when native transcript, tool outcome and public events share a consistent committed boundary.
 - Open interrupts block ordinary new prompts. Decisions must match the current generation and remain within their TTL.
-- Cancellation stops the active Harness and known Sandbox execution without inferring an unknown result.
+- Cancellation stops the active Harness and known Sandbox execution. A Turn is marked `CANCELLED` only when no dispatched mutation has an unknown outcome; otherwise it returns `EXECUTION_UNKNOWN`.
 
 ### Failure handling
 
