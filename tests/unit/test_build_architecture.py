@@ -80,3 +80,8 @@ def test_helm_e2e_explicitly_uses_local_application_images():
         assert f"--set images.{component}.registry=" in content
         assert f"--set images.{component}.repository=agui-harness-{component}" in content
         assert f"--set images.{component}.tag=local" in content
+
+
+def test_ci_runs_real_postgresql_contract_tests():
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert 'AH_RUN_POSTGRES_TESTS: "1"' in workflow

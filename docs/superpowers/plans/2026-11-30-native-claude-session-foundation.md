@@ -1031,7 +1031,7 @@ async def main() -> None:
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except Exception:
+    except Exception:  # noqa: BLE001 - prevent secret-bearing test tracebacks at this boundary
         raise SystemExit("Native session smoke failed; no credentials were printed") from None
 ```
 
