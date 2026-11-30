@@ -70,9 +70,9 @@ def test_default_profile_uses_published_ghcr_images(default_chart):
         if doc["metadata"]["labels"].get("app") == "agui-harness-control"
     )
     container = control["spec"]["template"]["spec"]["containers"][0]
-    assert container["image"] == "ghcr.io/wencaiwulue/harness-server-control:0.0.1"
+    assert container["image"] == "ghcr.io/wencaiwulue/harness-server-control:0.0.2"
     assert env_value(container, "AH_RUNNER_IMAGE")["value"] == (
-        "ghcr.io/wencaiwulue/harness-server-runner:0.0.1"
+        "ghcr.io/wencaiwulue/harness-server-runner:0.0.2"
     )
 
 
@@ -127,8 +127,8 @@ def test_china_profile_changes_public_dependencies_only(china_chart):
     assert "docker.m.daocloud.io/temporalio/admin-tools" in raw
     assert "docker.m.daocloud.io/library/postgres:16-alpine" in raw
     assert "ghcr.m.daocloud.io/cloudnative-pg/postgresql:18.7-system-trixie" in raw
-    assert 'image: "ghcr.io/wencaiwulue/harness-server-control:0.0.1"' in raw
-    assert 'image: "ghcr.io/wencaiwulue/harness-server-runner:0.0.1"' in raw
+    assert 'image: "ghcr.io/wencaiwulue/harness-server-control:0.0.2"' in raw
+    assert 'image: "ghcr.io/wencaiwulue/harness-server-runner:0.0.2"' in raw
 
 
 def test_private_registry_and_pull_secrets_are_configurable():
@@ -141,11 +141,11 @@ def test_private_registry_and_pull_secrets_are_configurable():
     pod = control["spec"]["template"]["spec"]
     assert pod["imagePullSecrets"] == [{"name": "registry-credentials"}]
     assert pod["containers"][0]["image"] == (
-        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-control:0.0.1"
+        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-control:0.0.2"
     )
     runner_env = env_value(pod["containers"][0], "AH_RUNNER_IMAGE")
     assert runner_env["value"] == (
-        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-runner:0.0.1"
+        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-runner:0.0.2"
     )
 
 

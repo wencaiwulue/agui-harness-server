@@ -125,7 +125,7 @@ curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
 | 控制面与 Temporal Worker | `ghcr.io/wencaiwulue/harness-server-control` |
 | 临时 Harness Runner | `ghcr.io/wencaiwulue/harness-server-runner` |
 
-两个镜像均支持 `linux/amd64` 和 `linux/arm64`。稳定版本同时发布 `0.0.1` 和 `v0.0.1` 形式的标签并更新 `latest`；预发布版本不会更新 `latest`。生产环境应固定明确版本，不要依赖 `latest`。
+两个镜像均支持 `linux/amd64` 和 `linux/arm64`。稳定版本同时发布 `0.0.2` 和 `v0.0.2` 形式的标签并更新 `latest`；预发布版本不会更新 `latest`。生产环境应固定明确版本，不要依赖 `latest`。
 
 工作流进入默认分支后，维护者可以补发已有版本，无需移动其 tag：
 
