@@ -6,12 +6,12 @@ images:
   control:
     registry: ghcr.io
     repository: wencaiwulue/harness-server-control
-    tag: 0.0.1
+    tag: 0.0.2
     pullPolicy: IfNotPresent
   runner:
     registry: ghcr.io
     repository: wencaiwulue/harness-server-runner
-    tag: 0.0.1
+    tag: 0.0.2
     pullPolicy: IfNotPresent
   postgresBootstrap:
     registry: docker.io

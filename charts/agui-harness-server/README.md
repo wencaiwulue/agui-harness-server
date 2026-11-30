@@ -26,7 +26,7 @@ helm lint charts/agui-harness-server
 - Control plane and Temporal Worker: `ghcr.io/wencaiwulue/harness-server-control`
 - Runner: `ghcr.io/wencaiwulue/harness-server-runner`
 
-Stable releases publish both version forms and `latest`; prereleases do not move `latest`. The Chart pins `0.0.1` rather than `latest`. Helm E2E overrides these defaults to local kind images.
+Stable releases publish both version forms and `latest`; prereleases do not move `latest`. The Chart pins `0.0.2` rather than `latest`. Helm E2E overrides these defaults to local kind images.
 
 After the publishing workflow is merged, a maintainer can backfill the first release:
 
@@ -161,8 +161,8 @@ Re-running `helm upgrade` is supported. Database and namespace bootstrap jobs ar
 
 | Value | Default | Purpose |
 |---|---|---|
-| `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.0.1` | API image and registry |
-| `images.runner.*` | `ghcr.io/wencaiwulue/harness-server-runner:0.0.1` | Worker and ephemeral Runner image |
+| `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.0.2` | API image and registry |
+| `images.runner.*` | `ghcr.io/wencaiwulue/harness-server-runner:0.0.2` | Worker and ephemeral Runner image |
 | `control.replicaCount` | `1` | API replicas |
 | `worker.enabled` | `false` | Temporal Session Worker |
 | `alwaysOn.enabled` | `false` | Temporal-backed execution |

@@ -125,7 +125,7 @@ A maintainable Chart is available at [`charts/agui-harness-server`](charts/agui-
 | Control plane and Temporal Worker | `ghcr.io/wencaiwulue/harness-server-control` |
 | Ephemeral Harness Runner | `ghcr.io/wencaiwulue/harness-server-runner` |
 
-Both images support `linux/amd64` and `linux/arm64`. Stable version tags publish both `0.0.1`-style and `v0.0.1`-style tags and move `latest`; prereleases do not move `latest`. Pin an explicit version for production rather than relying on `latest`.
+Both images support `linux/amd64` and `linux/arm64`. Stable version tags publish both `0.0.2`-style and `v0.0.2`-style tags and move `latest`; prereleases do not move `latest`. Pin an explicit version for production rather than relying on `latest`.
 
 After the workflow reaches the default branch, maintainers can backfill the existing release without moving its tag:
 
