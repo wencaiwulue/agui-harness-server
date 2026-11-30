@@ -782,11 +782,13 @@ Create `src/agui_harness/harness/claude.py`:
 from pathlib import Path
 
 from claude_agent_sdk import ClaudeAgentOptions
-from claude_agent_sdk.types import CanUseTool, SessionStore
+from claude_agent_sdk.types import CanUseTool, HookMatcher, SessionStore
 
 from agui_harness.harness.ports import Sandbox
-from agui_harness.harness.tools import create_workspace_server, inject_native_tool_use_id
-from claude_agent_sdk.types import HookMatcher
+from agui_harness.harness.tools import (
+    create_workspace_server,
+    inject_native_tool_use_id,
+)
 
 
 def build_claude_options(
