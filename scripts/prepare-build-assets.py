@@ -2,11 +2,15 @@
 """Prepare build assets for offline Docker builds."""
 
 import argparse
+import re
 import sys
 import time
 from pathlib import Path
 
-import httpx
+import requests
+
+SESSION = requests.Session()
+SESSION.trust_env = False
 
 # Constants
 WHEELHOUSE_DIR = Path("wheelhouse")
@@ -19,54 +23,66 @@ RETRY_DELAY = 2  # seconds
 
 
 def download_file(url: str, dest: Path, expected_size: int | None = None) -> None:
-    """Download a file with resume/retry support."""
+    """Download with direct connections and correct Range resume semantics."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     temp_path = dest.with_suffix(dest.suffix + ".tmp")
-
-    # Check if file already exists and is complete
     if dest.exists():
         if expected_size is None or dest.stat().st_size == expected_size:
             print(f"✅ {dest} already exists, skipping")
             return
-        print(f"⚠️ {dest} exists but size doesn't match, re-downloading")
         dest.unlink()
-
-    # Try to resume partial download
-    resume_pos = temp_path.stat().st_size if temp_path.exists() else 0
 
     for attempt in range(MAX_RETRIES):
         try:
-            headers = {}
-            if resume_pos > 0:
-                headers["Range"] = f"bytes={resume_pos}-"
-
-            with httpx.stream(
-                "GET", url, headers=headers, follow_redirects=True, timeout=30
+            current = temp_path.stat().st_size if temp_path.exists() else 0
+            headers = {"Range": f"bytes={current}-"} if current else {}
+            with SESSION.get(
+                url,
+                headers=headers,
+                stream=True,
+                allow_redirects=True,
+                timeout=(10, 60),
             ) as response:
-                response.raise_for_status()
-
-                mode = "ab" if resume_pos > 0 else "wb"
-                with open(temp_path, mode) as f:
-                    f.writelines(response.iter_bytes(chunk_size=8192))
-
-                # Verify download
-                if expected_size is not None and temp_path.stat().st_size != expected_size:
-                    raise ValueError(f"Downloaded size doesn't match expected: {temp_path.stat().st_size} != {expected_size}")
-
-                # Move to final location
-                temp_path.rename(dest)
-                print(f"✅ Successfully downloaded {dest}")
-                return
-
-        except Exception as e:
-            if attempt < MAX_RETRIES - 1:
-                print(f"⚠️ Attempt {attempt + 1} failed: {e}, retrying in {RETRY_DELAY}s...")
-                time.sleep(RETRY_DELAY)
-                resume_pos = temp_path.stat().st_size if temp_path.exists() else 0
-            else:
-                if temp_path.exists():
+                if current > 0 and response.status_code == 416:
                     temp_path.unlink()
-                raise RuntimeError(f"Failed to download {url} after {MAX_RETRIES} attempts: {e}") from e
+                response.raise_for_status()
+                append = current > 0 and response.status_code == 206
+                if append:
+                    content_range = response.headers.get("Content-Range", "")
+                    if not re.fullmatch(rf"bytes {current}-\d+/(?:\d+|\*)", content_range):
+                        temp_path.unlink()
+                        raise ValueError("server returned an invalid Content-Range")
+                with temp_path.open("ab" if append else "wb") as handle:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            handle.write(chunk)
+            if expected_size is not None and temp_path.stat().st_size != expected_size:
+                raise ValueError("Downloaded size does not match expected size")
+            temp_path.rename(dest)
+            print(f"✅ Successfully downloaded {dest}")
+            return
+        except (requests.RequestException, OSError, ValueError) as error:
+            if attempt == MAX_RETRIES - 1:
+                raise RuntimeError(f"Failed to download {url} after {MAX_RETRIES} attempts: {error}") from error
+            print(f"⚠️ Attempt {attempt + 1} failed: {type(error).__name__}, retrying")
+            time.sleep(RETRY_DELAY)
+
+
+def get_json(url: str) -> dict:
+    """Fetch public package metadata with bounded retries and no ambient proxy."""
+    for attempt in range(MAX_RETRIES):
+        try:
+            response = SESSION.get(url, timeout=(10, 30))
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise TypeError("package metadata must be an object")
+            return data
+        except (requests.RequestException, ValueError, TypeError) as error:
+            if attempt == MAX_RETRIES - 1:
+                raise RuntimeError(f"Failed to fetch package metadata from {url}: {error}") from error
+            time.sleep(RETRY_DELAY)
+    raise AssertionError("unreachable")
 
 
 def get_pypi_wheel_urls(arch: str = "arm64") -> list[tuple[str, Path, int]]:
@@ -181,9 +197,7 @@ def main() -> int:
             package_name = package_name.split("[", 1)[0]
             pypi_url = f"https://pypi.org/pypi/{package_name}/{version}/json"
 
-            response = httpx.get(pypi_url, follow_redirects=True, timeout=30)
-            response.raise_for_status()
-            data = response.json()
+            data = get_json(pypi_url)
 
             # Match the exact wheel required by the build; never substitute a
             # different Python ABI or platform artifact under the same filename.
@@ -200,7 +214,7 @@ def main() -> int:
             # Download using the found URL
             download_file(wheel_url, path)
 
-        except (OSError, ValueError, TypeError, AttributeError, LookupError, httpx.HTTPError) as e:
+        except (OSError, ValueError, TypeError, AttributeError, LookupError, RuntimeError, requests.RequestException) as e:
             print(f"❌ Failed to process {package}: {e}")
             return 1
 

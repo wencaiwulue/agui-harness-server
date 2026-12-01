@@ -1,6 +1,7 @@
 ARG TARGETARCH
+ARG PYTHON_IMAGE=python:3.11-slim
 
-FROM python:3.11-slim
+FROM ${PYTHON_IMAGE}
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends libpq5 && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 harness

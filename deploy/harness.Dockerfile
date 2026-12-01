@@ -1,8 +1,10 @@
 ARG TARGETARCH
+ARG PYTHON_IMAGE=python:3.11-bookworm
+ARG NODE_IMAGE=node:22-bookworm-slim
 
-FROM python:3.11-bookworm AS python
+FROM ${PYTHON_IMAGE} AS python
 
-FROM node:22-bookworm-slim
+FROM ${NODE_IMAGE}
 ARG TARGETARCH
 COPY --from=python /usr/local /usr/local
 RUN apt-get update && \
