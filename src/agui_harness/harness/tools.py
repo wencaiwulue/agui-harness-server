@@ -3,7 +3,7 @@ from typing import Any
 from claude_agent_sdk import SdkMcpTool, ToolAnnotations, create_sdk_mcp_server, tool
 from claude_agent_sdk.types import McpSdkServerConfig
 
-from agui_harness.harness.ports import Sandbox
+from agui_harness.harness.ports import Sandbox, SessionCommitGate
 
 NATIVE_ID = "_native_tool_use_id"
 
@@ -70,11 +70,17 @@ async def inject_native_tool_use_id(input_data, tool_use_id, context):
     }
 
 
-def build_workspace_tools(sandbox: Sandbox, session_id: str) -> list[SdkMcpTool[Any]]:
+def build_workspace_tools(
+    sandbox: Sandbox,
+    session_id: str,
+    commit_gate: SessionCommitGate | None = None,
+) -> list[SdkMcpTool[Any]]:
     async def invoke(name: str, args: dict[str, Any]) -> dict[str, Any]:
         native_id = args.get(NATIVE_ID)
         if not isinstance(native_id, str) or not native_id:
             raise ValueError("Missing native tool_use_id injected by PreToolUse")
+        if commit_gate is not None:
+            await commit_gate.wait_for_tool_use(session_id, native_id)
         tool_input = {key: value for key, value in args.items() if key != NATIVE_ID}
         return await sandbox.execute(name, tool_input, f"{session_id}:{native_id}")
 
@@ -135,9 +141,13 @@ def build_workspace_tools(sandbox: Sandbox, session_id: str) -> list[SdkMcpTool[
     return [read, write, edit, bash, glob, grep]
 
 
-def create_workspace_server(sandbox: Sandbox, session_id: str) -> McpSdkServerConfig:
+def create_workspace_server(
+    sandbox: Sandbox,
+    session_id: str,
+    commit_gate: SessionCommitGate | None = None,
+) -> McpSdkServerConfig:
     return create_sdk_mcp_server(
         name="workspace",
         version="0.1.0",
-        tools=build_workspace_tools(sandbox, session_id),
+        tools=build_workspace_tools(sandbox, session_id, commit_gate),
     )

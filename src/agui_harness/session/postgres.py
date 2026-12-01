@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -19,11 +20,14 @@ from sqlalchemy import (
     UniqueConstraint,
     delete,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from agui_harness.errors import HarnessError
 
 
 class SessionBase(DeclarativeBase):
@@ -213,6 +217,67 @@ class PostgresSessionStore:
                 }
                 for row in rows
             ]
+
+    async def _wait_for(self, statement: str, params: dict[str, str], timeout: float) -> None:
+        if timeout <= 0:
+            raise ValueError("timeout must be positive")
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            async with AsyncSession(self.engine) as session:
+                found = await session.scalar(text(statement), params)
+            if found is not None:
+                return
+            if asyncio.get_running_loop().time() >= deadline:
+                raise HarnessError(
+                    "EXECUTION_UNKNOWN",
+                    "Native transcript commit is unavailable",
+                    500,
+                )
+            await asyncio.sleep(0.02)
+
+    async def wait_for_tool_use(self, session_id: str, tool_use_id: str, *, timeout: float = 10.0) -> None:
+        self._parts({"project_key": self.project_key, "session_id": session_id})
+        if not tool_use_id:
+            raise ValueError("tool_use_id is required")
+        await self._wait_for(
+            """
+            SELECT id FROM native_session_entries
+            WHERE tenant_id = :tenant_id AND project_key = :project_key AND session_id = :session_id
+              AND jsonb_path_exists(
+                  payload,
+                  '$.message.content[*].id ? (@ == $tool_id)',
+                  jsonb_build_object('tool_id', CAST(:tool_id AS TEXT))
+              )
+            LIMIT 1
+            """,
+            {
+                "tenant_id": self.tenant_id,
+                "project_key": self.project_key,
+                "session_id": session_id,
+                "tool_id": tool_use_id,
+            },
+            timeout,
+        )
+
+    async def wait_for_uuid(self, session_id: str, entry_uuid: str, *, timeout: float = 10.0) -> None:
+        self._parts({"project_key": self.project_key, "session_id": session_id})
+        if not entry_uuid:
+            raise ValueError("entry_uuid is required")
+        await self._wait_for(
+            """
+            SELECT id FROM native_session_entries
+            WHERE tenant_id = :tenant_id AND project_key = :project_key AND session_id = :session_id
+              AND entry_uuid = :entry_uuid
+            LIMIT 1
+            """,
+            {
+                "tenant_id": self.tenant_id,
+                "project_key": self.project_key,
+                "session_id": session_id,
+                "entry_uuid": entry_uuid,
+            },
+            timeout,
+        )
 
     async def delete(self, key: SessionKey) -> None:
         session_id, subpath = self._parts(key)

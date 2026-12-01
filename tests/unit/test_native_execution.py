@@ -3,7 +3,14 @@ import uuid
 from dataclasses import replace
 
 import pytest
-from claude_agent_sdk import project_key_for_directory
+from claude_agent_sdk import (
+    AssistantMessage,
+    MirrorErrorMessage,
+    TextBlock,
+    ToolResultBlock,
+    UserMessage,
+    project_key_for_directory,
+)
 
 from agui_harness.domain import ApprovalDecision, EngineEvent
 from agui_harness.execution.native import NativeExecutionBackend
@@ -15,6 +22,10 @@ class FakeStore:
     def __init__(self):
         self.project_keys = []
         self.closed = False
+        self.committed = []
+
+    async def wait_for_uuid(self, session_id, entry_uuid, *, timeout=10.0):
+        self.committed.append((session_id, entry_uuid))
 
     def __call__(self, project_key):
         self.project_keys.append(project_key)
@@ -86,7 +97,7 @@ def test_native_driver_uses_external_store_virtual_cwd_and_harness_only_token(se
     options = driver.options()
     assert options.tools == []
     assert options.strict_mcp_config is True
-    assert options.include_partial_messages is True
+    assert options.include_partial_messages is False
     assert options.plugins == []
     assert options.skills == []
     assert options.env["ANTHROPIC_AUTH_TOKEN"] == session_spec.lease.token
@@ -150,3 +161,44 @@ async def test_resume_after_driver_loss_is_execution_unknown_not_replayed(sessio
     assert events[0].payload["code"] == "EXECUTION_UNKNOWN"
     assert backend.drivers == {}
     assert provider.ensure_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_native_messages_wait_for_transcript_commit(session_spec):
+    store = FakeStore()
+    driver = NativeClaudeDriver(session_spec, store, FakeSandbox())
+    assistant = AssistantMessage(
+        content=[TextBlock(text="committed")],
+        model="claude-default",
+        uuid="assistant-1",
+    )
+    await driver._convert_assistant_message(assistant)
+    assert store.committed == [(driver.native_session_id, "assistant-1")]
+    event = await driver.queue.get()
+    assert event.payload["text"] == "committed"
+
+    user = UserMessage(
+        content=[ToolResultBlock(tool_use_id="tool-1", content="ok", is_error=False)],
+        uuid="user-1",
+    )
+    await driver._convert_user_message(user)
+    assert store.committed[-1] == (driver.native_session_id, "user-1")
+    result = await driver.queue.get()
+    assert result.kind == "tool_result"
+    assert result.payload["content"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_native_mirror_error_is_execution_unknown(session_spec):
+    driver = NativeClaudeDriver(session_spec, FakeStore(), FakeSandbox())
+
+    class Client:
+        async def receive_response(self):
+            yield MirrorErrorMessage(subtype="mirror_error", data={})
+
+    driver.client = Client()
+    await driver._process_stream()
+    event = await driver.queue.get()
+    assert event.kind == "error"
+    assert event.payload["code"] == "EXECUTION_UNKNOWN"
+    assert await driver.queue.get() is None

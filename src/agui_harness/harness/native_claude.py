@@ -39,6 +39,18 @@ class NativeClaudeDriver(ClaudeCodeDriver):
             resume=self.spec.native_session_ref is not None,
         )
 
+    async def _wait_for_commit(self, entry_uuid: str | None) -> None:
+        if entry_uuid:
+            await self.session_store.wait_for_uuid(self.native_session_id, entry_uuid)
+
+    async def _convert_assistant_message(self, msg) -> None:
+        await self._wait_for_commit(msg.uuid)
+        await super()._convert_assistant_message(msg)
+
+    async def _convert_user_message(self, msg) -> None:
+        await self._wait_for_commit(msg.uuid)
+        await super()._convert_user_message(msg)
+
     async def start_session(self, spec) -> None:
         self.spec = spec
         self.virtual_cwd.mkdir(parents=True, exist_ok=True)
