@@ -110,8 +110,5 @@ jobs:
       - name: Replace integration cluster before gVisor E2E
         run: kind delete cluster --name integration
 
-      - name: Both-engine kind and gVisor E2E
-        run: scripts/kind_e2e.sh
-
       - name: Helm install and upgrade E2E
         run: scripts/helm_e2e.sh

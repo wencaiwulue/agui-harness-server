@@ -48,13 +48,23 @@ kind create cluster --name "$CLUSTER" --config "$BIN_DIR/kind.yaml" --kubeconfig
 cd "$REPO_ROOT"
 if [[ "${SKIP_IMAGE_BUILD:-0}" != "1" ]]; then
   docker build --pull=false -f deploy/control-plane.Dockerfile -t agui-harness-control:local .
-  docker build --pull=false -f deploy/runner.Dockerfile -t agui-harness-runner:local .
+  docker build --pull=false -f deploy/harness.Dockerfile -t agui-harness-harness:local .
+  docker build --pull=false -f deploy/sandbox.Dockerfile -t agui-harness-sandbox:local .
 fi
-kind load docker-image --name "$CLUSTER" agui-harness-control:local agui-harness-runner:local
+kind load docker-image --name "$CLUSTER" \
+  agui-harness-control:local agui-harness-harness:local agui-harness-sandbox:local
 
 kubectl --kubeconfig "$KUBECONFIG" create namespace "$NAMESPACE"
+kubectl --kubeconfig "$KUBECONFIG" apply --server-side --force-conflicts -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
+kubectl --kubeconfig "$KUBECONFIG" wait --for=condition=available --timeout=300s deployment/cnpg-controller-manager -n cnpg-system
 kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" apply -f deploy/mock-upstream.yaml
 kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" create secret generic agui-litellm-credentials --from-literal=master-key=mock-master
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" create secret generic agui-postgres-credentials \
+  --from-literal=username=agui \
+  --from-literal=password=temporal \
+  --from-literal=database-url='postgresql+psycopg://agui:temporal@agui-postgres-rw:5432/agui_harness?sslmode=require'
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" create secret generic agui-postgres-superuser \
+  --from-literal=username=postgres --from-literal=password=temporal
 
 helm repo add temporal https://go.temporal.io/helm-charts --force-update
 helm repo update temporal
@@ -67,14 +77,22 @@ HELM_ARGS=(
   --set images.control.registry=
   --set images.control.repository=agui-harness-control
   --set images.control.tag=local
-  --set images.runner.registry=
-  --set images.runner.repository=agui-harness-runner
-  --set images.runner.tag=local
+  --set images.harness.registry=
+  --set images.harness.repository=agui-harness-harness
+  --set images.harness.tag=local
+  --set images.sandbox.registry=
+  --set images.sandbox.repository=agui-harness-sandbox
+  --set images.sandbox.tag=local
 )
-helm upgrade --install agui charts/agui-harness-server -n "$NAMESPACE" --timeout=300s "${HELM_ARGS[@]}"
+helm upgrade --install agui charts/agui-harness-server -n "$NAMESPACE" --timeout=600s "${HELM_ARGS[@]}"
 # Reapplying the same release must be an idempotent upgrade.
-helm upgrade agui charts/agui-harness-server -n "$NAMESPACE" --timeout=300s "${HELM_ARGS[@]}"
-kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/agui-harness-control --timeout=180s
+helm upgrade agui charts/agui-harness-server -n "$NAMESPACE" --timeout=600s "${HELM_ARGS[@]}"
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" wait --for=condition=ready --timeout=600s cluster/agui-postgres
+for component in frontend history matching worker; do
+  kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status "deployment/agui-temporal-${component}" --timeout=600s
+done
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/agui-harness-worker --timeout=600s
+kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/agui-harness-control --timeout=600s
 kubectl --kubeconfig "$KUBECONFIG" -n "$NAMESPACE" rollout status deployment/litellm --timeout=180s
 
 # The optional China profile must render all public dependency mirrors.
