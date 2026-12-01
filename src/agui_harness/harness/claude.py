@@ -1,9 +1,10 @@
 from pathlib import Path
+from typing import cast
 
 from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import CanUseTool, HookMatcher, SessionStore
 
-from agui_harness.harness.ports import Sandbox
+from agui_harness.harness.ports import Sandbox, SessionCommitGate
 from agui_harness.harness.tools import (
     create_workspace_server,
     inject_native_tool_use_id,
@@ -23,7 +24,11 @@ def build_claude_options(
 ) -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         tools=[],
-        mcp_servers={"workspace": create_workspace_server(sandbox, session_id)},
+        mcp_servers={"workspace": create_workspace_server(
+            sandbox,
+            session_id,
+            commit_gate=cast(SessionCommitGate, session_store),
+        )},
         hooks={
             "PreToolUse": [HookMatcher(
                 matcher="mcp__workspace__.*",
@@ -43,6 +48,6 @@ def build_claude_options(
         setting_sources=[],
         strict_mcp_config=True,
         plugins=[],
-        include_partial_messages=True,
+        include_partial_messages=False,
         skills=[],
     )

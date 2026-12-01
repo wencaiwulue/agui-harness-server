@@ -126,6 +126,26 @@ async def test_concurrent_appends_serialize_and_deduplicate(store):
 
 
 @pytest.mark.asyncio
+async def test_commit_gate_waits_for_native_tool_use(store):
+    from agui_harness.errors import HarnessError
+
+    session_id = str(uuid.uuid4())
+    waiting = asyncio.create_task(store.wait_for_tool_use(session_id, "tool-1", timeout=5))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    await store.append(key(session_id), [{
+        "type": "assistant",
+        "uuid": "assistant-1",
+        "message": {"content": [{"type": "tool_use", "id": "tool-1"}]},
+    }])
+    await waiting
+    await store.wait_for_uuid(session_id, "assistant-1", timeout=1)
+    with pytest.raises(HarnessError) as error:
+        await store.wait_for_tool_use(session_id, "missing", timeout=0.01)
+    assert error.value.code == "EXECUTION_UNKNOWN"
+
+
+@pytest.mark.asyncio
 async def test_project_scope_and_invalid_keys_fail_closed(store):
     session_id = str(uuid.uuid4())
     with pytest.raises(PermissionError):

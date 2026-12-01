@@ -37,6 +37,29 @@ async def test_remote_tool_strips_internal_id_and_uses_stable_idempotency_key():
 
 
 @pytest.mark.asyncio
+async def test_remote_tool_waits_for_native_commit_before_sandbox():
+    order = []
+
+    class Gate:
+        async def wait_for_tool_use(self, session_id, tool_use_id, *, timeout=10.0):
+            order.append(("commit", session_id, tool_use_id))
+
+    sandbox = FakeSandbox()
+
+    async def execute(tool, input, idempotency_key):
+        order.append(("sandbox", idempotency_key))
+        return {"content": [], "is_error": False}
+
+    sandbox.execute = execute
+    tools = {item.name: item for item in build_workspace_tools(sandbox, "session-1", commit_gate=Gate())}
+    await tools["workspace_read"].handler({"file_path": "a.txt", "_native_tool_use_id": "call-1"})
+    assert order == [
+        ("commit", "session-1", "call-1"),
+        ("sandbox", "session-1:call-1"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_remote_tool_rejects_missing_native_id():
     sandbox = FakeSandbox()
     tools = {item.name: item for item in build_workspace_tools(sandbox, "session-1")}
