@@ -796,7 +796,7 @@ def build_claude_options(
     session_store: SessionStore,
     sandbox: Sandbox,
     session_id: str,
-    model: str,
+    model: str | None,
     cwd: Path,
     env: dict[str, str],
     can_use_tool: CanUseTool | None,
@@ -822,6 +822,10 @@ def build_claude_options(
         cwd=cwd,
         env=env,
         setting_sources=[],
+        strict_mcp_config=True,
+        plugins=[],
+        include_partial_messages=True,
+        skills=[],
     )
 ```
 
