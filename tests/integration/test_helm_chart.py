@@ -105,6 +105,25 @@ def test_ha_profile_has_synchronous_database_and_two_replicas(ha_chart):
     assert not any("pre-install" in doc.get("metadata", {}).get("annotations", {}).get("helm.sh/hook", "") for doc in documents)
 
 
+def test_temporal_namespace_bootstrap_is_retried_on_install_and_upgrade(ha_chart):
+    _, documents = ha_chart
+    job = next(
+        job for job in by_kind(documents, "Job")
+        if job["metadata"]["name"].endswith("temporal-namespace")
+    )
+    annotations = job["metadata"]["annotations"]
+    assert annotations["helm.sh/hook"] == "post-install,post-upgrade"
+    assert annotations["helm.sh/hook-weight"] == "30"
+    schema_job = next(
+        job for job in by_kind(documents, "Job")
+        if job["metadata"]["name"].endswith("temporal-schema")
+    )
+    assert int(annotations["helm.sh/hook-weight"]) > int(schema_job["metadata"]["annotations"]["helm.sh/hook-weight"])
+    assert "before-hook-creation" in annotations["helm.sh/hook-delete-policy"]
+    assert job["spec"]["backoffLimit"] == 20
+    assert job["spec"]["activeDeadlineSeconds"] == 900
+
+
 def test_default_deny_and_scoped_native_network_policies(ha_chart):
     _, documents = ha_chart
     policies = by_kind(documents, "NetworkPolicy")

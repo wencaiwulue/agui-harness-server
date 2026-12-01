@@ -57,6 +57,24 @@ async def test_approval_resumes_in_new_run_without_replaying_tool(approval_servi
 
 
 @pytest.mark.asyncio
+async def test_live_engine_stream_pauses_at_approval_without_waiting_for_eof(run_service, fake_execution, store):
+    from tests.factories import approval_request
+
+    async def start_run(session, command):
+        yield EngineEvent("approval_requested", {
+            "interrupt_id": "i1",
+            "tool_call": {"id": "tc1", "name": "write_file", "input": {}},
+        })
+        await asyncio.Event().wait()
+
+    fake_execution.start_run = start_run
+    run = await run_service.start_prompt("alice", approval_request(), "approval-hash")
+    events = [event async for event in run_service.stream(run, "alice")]
+    assert events[-1].payload["outcome"]["type"] == "interrupt"
+    await wait_for_run_status(store, run.id, RunStatus.INTERRUPTED, timeout_seconds=0.5)
+
+
+@pytest.mark.asyncio
 async def test_resume_engine_error_marks_resume_run_failed(approval_service, run_service, fake_execution, store):
     from tests.factories import approval_request, resume_request
 

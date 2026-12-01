@@ -146,6 +146,34 @@ async def test_commit_gate_waits_for_native_tool_use(store):
 
 
 @pytest.mark.asyncio
+async def test_mirror_enriches_direct_entry_with_same_native_uuid(store):
+    session_id = str(uuid.uuid4())
+    direct_entry = {
+        "type": "assistant",
+        "uuid": "native-entry",
+        "message": {"content": [{"type": "tool_use", "id": "tool-1", "input": {"safe": True}}]},
+    }
+    mirror_entry = {
+        **direct_entry,
+        "timestamp": "2026-12-01T00:00:00Z",
+        "parentUuid": "parent-entry",
+        "message": {
+            "content": [
+                {"type": "text", "text": "writing"},
+                {"type": "tool_use", "id": "tool-1", "input": {"safe": True}},
+            ]
+        },
+    }
+    await store.append(key(session_id), [direct_entry])
+    await store.append(key(session_id), [mirror_entry])
+    loaded = await store.load(key(session_id))
+    assert loaded == [mirror_entry]
+    await store.append(key(session_id), [direct_entry])
+    loaded = await store.load(key(session_id))
+    assert loaded == [mirror_entry]
+
+
+@pytest.mark.asyncio
 async def test_project_scope_and_invalid_keys_fail_closed(store):
     session_id = str(uuid.uuid4())
     with pytest.raises(PermissionError):

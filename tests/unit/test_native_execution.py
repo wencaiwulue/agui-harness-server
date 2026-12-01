@@ -1,6 +1,9 @@
 import asyncio
 import uuid
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from claude_agent_sdk import (
@@ -8,21 +11,29 @@ from claude_agent_sdk import (
     MirrorErrorMessage,
     TextBlock,
     ToolResultBlock,
+    ToolUseBlock,
     UserMessage,
     project_key_for_directory,
 )
 
 from agui_harness.domain import ApprovalDecision, EngineEvent
+from agui_harness.errors import HarnessError
 from agui_harness.execution.native import NativeExecutionBackend
 from agui_harness.harness.native_claude import NativeClaudeDriver
 from agui_harness.harness.tools import NATIVE_ID
 
 
 class FakeStore:
+    project_key = "project"
+
     def __init__(self):
         self.project_keys = []
         self.closed = False
         self.committed = []
+        self.entries = []
+
+    async def append(self, key, entries):
+        self.entries.extend(entries)
 
     async def wait_for_uuid(self, session_id, entry_uuid, *, timeout=10.0):
         self.committed.append((session_id, entry_uuid))
@@ -102,13 +113,39 @@ def test_native_driver_uses_external_store_virtual_cwd_and_harness_only_token(se
     assert options.skills == []
     assert options.env["ANTHROPIC_AUTH_TOKEN"] == session_spec.lease.token
     assert options.env["ANTHROPIC_BASE_URL"] == session_spec.lease.endpoint
+    assert Path(options.env["CLAUDE_CONFIG_DIR"]).is_relative_to(Path("/tmp"))
     assert driver.virtual_cwd.as_posix() != session_spec.workspace_path
+    assert driver.virtual_cwd.is_relative_to(Path("/tmp"))
     assert store.project_keys == [project_key_for_directory(driver.virtual_cwd)]
     assert options.can_use_tool == driver._can_use_tool
 
     resumed = replace(session_spec, native_session_ref=str(uuid.uuid4()))
     resumed_driver = NativeClaudeDriver(resumed, store, sandbox)
     assert resumed_driver.options().resume == resumed.native_session_ref
+
+
+@pytest.mark.asyncio
+async def test_native_approval_flushes_transcript_before_emitting(session_spec):
+    driver = NativeClaudeDriver(session_spec, FakeStore(), FakeSandbox())
+    order = []
+    flush = AsyncMock(side_effect=lambda: order.append("flush"))
+    driver.client = SimpleNamespace(
+        _query=SimpleNamespace(_transcript_mirror_batcher=SimpleNamespace(flush=flush))
+    )
+    task = asyncio.create_task(
+        driver._can_use_tool(
+            "mcp__workspace__workspace_write",
+            {"file_path": "marker.txt", "content": "ok"},
+            SimpleNamespace(tool_use_id="tool-1"),
+        )
+    )
+    event = await driver.queue.get()
+    order.append("approval")
+    assert event.kind == "approval_requested"
+    assert order == ["flush", "approval"]
+    flush.assert_awaited_once()
+    driver.resolve(ApprovalDecision("tool-1", "resolved", True))
+    assert (await task).behavior == "allow"
 
 
 @pytest.mark.asyncio
@@ -164,9 +201,47 @@ async def test_resume_after_driver_loss_is_execution_unknown_not_replayed(sessio
 
 
 @pytest.mark.asyncio
+async def test_native_messages_commit_full_content_before_public_events(session_spec):
+    store = FakeStore()
+    driver = NativeClaudeDriver(session_spec, store, FakeSandbox())
+    assistant = AssistantMessage(
+        content=[
+            TextBlock(text="writing"),
+            ToolUseBlock(id="tool-1", name="mcp__workspace__workspace_write", input={"file_path": "a.txt", "content": "ok"}),
+        ],
+        model="claude-default",
+        message_id="msg-1",
+        uuid="assistant-1",
+        session_id=driver.native_session_id,
+    )
+    await driver._convert_assistant_message(assistant)
+    entry = store.entries[0]
+    assert entry["uuid"] == "assistant-1"
+    assert [block["type"] for block in entry["message"]["content"]] == ["text", "tool_use"]
+    assert entry["message"]["content"][1]["id"] == "tool-1"
+    assert (await driver.queue.get()).kind == "text_delta"
+    assert (await driver.queue.get()).kind == "tool_call"
+
+    user = UserMessage(
+        content=[ToolResultBlock(tool_use_id="tool-1", content="ok", is_error=False)],
+        uuid="user-1",
+    )
+    await driver._convert_user_message(user)
+    result_entry = store.entries[1]
+    assert result_entry["uuid"] == "user-1"
+    assert result_entry["message"]["content"][0]["type"] == "tool_result"
+    assert result_entry["message"]["content"][0]["tool_use_id"] == "tool-1"
+    assert (await driver.queue.get()).kind == "tool_result"
+
+
+@pytest.mark.asyncio
 async def test_native_messages_wait_for_transcript_commit(session_spec):
     store = FakeStore()
     driver = NativeClaudeDriver(session_spec, store, FakeSandbox())
+    flush = AsyncMock()
+    driver.client = SimpleNamespace(
+        _query=SimpleNamespace(_transcript_mirror_batcher=SimpleNamespace(flush=flush))
+    )
     assistant = AssistantMessage(
         content=[TextBlock(text="committed")],
         model="claude-default",
@@ -186,6 +261,137 @@ async def test_native_messages_wait_for_transcript_commit(session_spec):
     result = await driver.queue.get()
     assert result.kind == "tool_result"
     assert result.payload["content"] == "ok"
+    assert flush.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_native_tool_commit_gate_flushes_before_wait(session_spec):
+    from agui_harness.harness.native_claude import _NativeCommitGate
+
+    order = []
+    flush = AsyncMock(side_effect=lambda: order.append("flush"))
+
+    class Store:
+        async def wait_for_tool_use(self, session_id, tool_use_id, *, timeout=10.0):
+            order.append(("commit", session_id, tool_use_id))
+
+    driver = NativeClaudeDriver(session_spec, FakeStore(), FakeSandbox())
+    driver.client = SimpleNamespace(
+        _query=SimpleNamespace(_transcript_mirror_batcher=SimpleNamespace(flush=flush))
+    )
+    gate = _NativeCommitGate(driver, Store())
+    await gate.wait_for_tool_use("session-1", "tool-1")
+    assert order == ["flush", ("commit", "session-1", "tool-1")]
+
+
+@pytest.mark.asyncio
+async def test_native_tool_message_uses_sandbox_commit_gate_without_mirror_wait(session_spec):
+    store = FakeStore()
+    store.wait_for_uuid = AsyncMock(side_effect=AssertionError("must not wait before the Sandbox commit gate"))
+    driver = NativeClaudeDriver(session_spec, store, FakeSandbox())
+    message = AssistantMessage(
+        content=[ToolUseBlock(id="tool-1", name="mcp__workspace__workspace_write", input={"file_path": "a.txt", "content": "ok"})],
+        model="claude-default",
+        uuid="assistant-pending",
+    )
+    await driver._convert_assistant_message(message)
+    event = await driver.queue.get()
+    assert event.kind == "tool_call"
+    assert event.payload["id"] == "tool-1"
+    store.wait_for_uuid.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_native_tool_commit_gate_reflushes_until_mirror_arrives(session_spec):
+    from agui_harness.harness.native_claude import _NativeCommitGate
+
+    class Store:
+        calls = 0
+
+        async def wait_for_tool_use(self, session_id, tool_use_id, *, timeout=10.0):
+            self.calls += 1
+            if self.calls == 1:
+                raise HarnessError("EXECUTION_UNKNOWN", "not committed yet", 500)
+
+    driver = NativeClaudeDriver(session_spec, FakeStore(), FakeSandbox())
+    flush = AsyncMock()
+    driver.client = SimpleNamespace(
+        _query=SimpleNamespace(_transcript_mirror_batcher=SimpleNamespace(flush=flush))
+    )
+    store = Store()
+    gate = _NativeCommitGate(driver, store)
+    await gate.wait_for_tool_use("session-1", "tool-1", timeout=0.5)
+    assert store.calls == 2
+    assert flush.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_native_commit_failure_closes_sandbox_gate(session_spec):
+    from agui_harness.harness.native_claude import _NativeCommitGate
+
+    store = FakeStore()
+    store.append = AsyncMock(side_effect=HarnessError("EXECUTION_UNKNOWN", "commit unavailable", 500))
+    driver = NativeClaudeDriver(session_spec, store, FakeSandbox())
+    message = AssistantMessage(content=[TextBlock(text="uncommitted")], model="claude-default", uuid="assistant-1")
+    with pytest.raises(HarnessError, match="commit unavailable"):
+        await driver._convert_assistant_message(message)
+    gate = _NativeCommitGate(driver, store)
+    with pytest.raises(HarnessError, match="commit unavailable"):
+        await gate.wait_for_tool_use(driver.native_session_id, "tool-1")
+
+
+@pytest.mark.asyncio
+async def test_native_subagent_messages_do_not_enter_main_transcript(session_spec):
+    store = FakeStore()
+    driver = NativeClaudeDriver(session_spec, store, FakeSandbox())
+    assistant = AssistantMessage(
+        content=[TextBlock(text="subagent")],
+        model="claude-default",
+        uuid="subagent-1",
+        parent_tool_use_id="parent-tool",
+    )
+    await driver._convert_assistant_message(assistant)
+    user = UserMessage(content="subagent result", uuid="subagent-2", parent_tool_use_id="parent-tool")
+    await driver._convert_user_message(user)
+    assert store.entries == []
+    assert driver.queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_native_gate_rechecks_mirror_failure_after_flush(session_spec):
+    from agui_harness.harness.native_claude import _NativeCommitGate
+
+    driver = NativeClaudeDriver(session_spec, FakeStore(), FakeSandbox())
+    flush = AsyncMock(side_effect=lambda: setattr(driver, "mirror_error", True))
+    driver.client = SimpleNamespace(
+        _query=SimpleNamespace(_transcript_mirror_batcher=SimpleNamespace(flush=flush))
+    )
+    gate = _NativeCommitGate(driver, FakeStore())
+
+    async def execute():
+        raise AssertionError("Sandbox must not execute")
+
+    with pytest.raises(HarnessError, match="Native transcript commit"):
+        await gate.execute_committed(driver.native_session_id, "tool-1", execute)
+
+
+@pytest.mark.asyncio
+async def test_native_gate_rechecks_mirror_failure_after_store_wait(session_spec):
+    from agui_harness.harness.native_claude import _NativeCommitGate
+
+    driver = NativeClaudeDriver(session_spec, FakeStore(), FakeSandbox())
+
+    class Store:
+        async def wait_for_tool_use(self, session_id, tool_use_id, *, timeout=10.0):
+            driver.mirror_error = True
+
+    gate = _NativeCommitGate(driver, Store())
+
+    async def execute():
+        raise AssertionError("Sandbox must not execute")
+
+    with pytest.raises(HarnessError, match="Native transcript commit"):
+        await gate.execute_committed(driver.native_session_id, "tool-1", execute)
 
 
 @pytest.mark.asyncio
@@ -201,4 +407,5 @@ async def test_native_mirror_error_is_execution_unknown(session_spec):
     event = await driver.queue.get()
     assert event.kind == "error"
     assert event.payload["code"] == "EXECUTION_UNKNOWN"
+    assert driver.mirror_error is True
     assert await driver.queue.get() is None

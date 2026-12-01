@@ -12,6 +12,7 @@ spec:
       - name: mock
         image: agui-harness-harness:local
         command: ["python", "-m", "agui_harness.testing.mock_upstream"]
+        env: [{name: MOCK_POST_TOOL_DELAY_SECONDS, value: "5"}]
         ports: [{containerPort: 8000}]
         readinessProbe: {httpGet: {path: /healthz, port: 8000}}
 ---

@@ -79,10 +79,17 @@ def build_workspace_tools(
         native_id = args.get(NATIVE_ID)
         if not isinstance(native_id, str) or not native_id:
             raise ValueError("Missing native tool_use_id injected by PreToolUse")
+        tool_input = {key: value for key, value in args.items() if key != NATIVE_ID}
+
+        async def execute():
+            return await sandbox.execute(name, tool_input, f"{session_id}:{native_id}")
+
+        execute_committed = getattr(commit_gate, "execute_committed", None)
+        if execute_committed is not None:
+            return await execute_committed(session_id, native_id, execute)
         if commit_gate is not None:
             await commit_gate.wait_for_tool_use(session_id, native_id)
-        tool_input = {key: value for key, value in args.items() if key != NATIVE_ID}
-        return await sandbox.execute(name, tool_input, f"{session_id}:{native_id}")
+        return await execute()
 
     @tool(
         "workspace_read",
