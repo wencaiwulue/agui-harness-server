@@ -67,6 +67,7 @@ class SessionSpec:
     model: str | None
     lease: CredentialLease | None
     native_session_ref: str | None = None
+    generation: str = "1"
 
 
 @dataclass(frozen=True)
