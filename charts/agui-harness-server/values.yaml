@@ -6,12 +6,17 @@ images:
   control:
     registry: ghcr.io
     repository: wencaiwulue/harness-server-control
-    tag: 0.0.2
+    tag: 0.1.0
     pullPolicy: IfNotPresent
-  runner:
+  harness:
     registry: ghcr.io
-    repository: wencaiwulue/harness-server-runner
-    tag: 0.0.2
+    repository: wencaiwulue/harness-server-harness
+    tag: 0.1.0
+    pullPolicy: IfNotPresent
+  sandbox:
+    registry: ghcr.io
+    repository: wencaiwulue/harness-server-sandbox
+    tag: 0.1.0
     pullPolicy: IfNotPresent
   postgresBootstrap:
     registry: docker.io
@@ -47,7 +52,7 @@ control:
   affinity: {}
 
 worker:
-  enabled: false
+  enabled: true
   replicaCount: 1
   resources:
     requests:
@@ -71,7 +76,7 @@ securityContext:
     drop: ["ALL"]
 
 alwaysOn:
-  enabled: false
+  enabled: true
   temporalHost: ""
   temporalNamespace: default
   taskQueue: agui-harness
@@ -80,7 +85,7 @@ memory:
   embeddingDimensions: 1024
 
 database:
-  type: sqlite
+  type: postgres
   existingSecret: agui-postgres-credentials
   urlKey: database-url
   sqlite:
@@ -108,14 +113,13 @@ workspaces:
 
 engineModels:
   claude_code: [claude-default]
-  codex: [codex-default]
 
 webhookSources:
   existingSecret: ""
   key: config
 
 cnpg:
-  enabled: false
+  enabled: true
   clusterName: agui-postgres
   instances: 2
   database: agui_harness
@@ -140,10 +144,93 @@ cnpg:
     temporalPasswordKey: password
 
 temporal:
-  enabled: false
+  enabled: true
   bootstrap:
     enabled: true
     retries: 30
     retryDelaySeconds: 2
     backoffLimit: 0
     retention: 30d
+  server:
+    image:
+      repository: temporalio/server
+      tag: 1.29.1
+      pullPolicy: IfNotPresent
+    config:
+      persistence:
+        default:
+          driver: sql
+          sql:
+            driver: postgres12
+            host: agui-postgres-rw
+            port: 5432
+            database: temporal
+            user: temporal
+            existingSecret: agui-postgres-credentials
+            maxConns: 20
+            maxConnLifetime: 1h
+            tls:
+              enabled: true
+              enableHostVerification: true
+              serverName: agui-postgres-rw
+              caFile: /etc/temporal/certs/ca.crt
+        visibility:
+          driver: sql
+          sql:
+            driver: postgres12
+            host: agui-postgres-rw
+            port: 5432
+            database: temporal_visibility
+            user: temporal
+            existingSecret: agui-postgres-credentials
+            maxConns: 20
+            maxConnLifetime: 1h
+            tls:
+              enabled: true
+              enableHostVerification: true
+              serverName: agui-postgres-rw
+              caFile: /etc/temporal/certs/ca.crt
+    additionalVolumes:
+      - name: postgres-ca
+        secret:
+          secretName: agui-postgres-ca
+          items:
+            - key: ca.crt
+              path: ca.crt
+    additionalVolumeMounts:
+      - name: postgres-ca
+        mountPath: /etc/temporal/certs
+        readOnly: true
+  web:
+    enabled: false
+  admintools:
+    enabled: false
+    image:
+      repository: temporalio/admin-tools
+      tag: 1.29.1-tctl-1.18.4-cli-1.5.0
+      pullPolicy: IfNotPresent
+  schema:
+    createDatabase:
+      enabled: false
+    setup:
+      enabled: false
+    update:
+      enabled: false
+  cassandra:
+    enabled: false
+  mysql:
+    enabled: false
+  postgresql:
+    enabled: false
+  elasticsearch:
+    enabled: false
+  prometheus:
+    enabled: false
+  grafana:
+    enabled: false
+  dynamicConfig:
+    values:
+      history.persistenceMaxQPS: 3000
+      frontend.persistenceMaxQPS: 3000
+      frontend.historyMaxQPS: 3000
+      frontend.throttledLogRPS: 20

@@ -26,10 +26,10 @@ class KindCluster:
     def run_id(self, engine, number):
         return f"e2e-{engine}-run-{number}-{self.test_id}"
 
-    def wait_for_runner(self):
-        output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-runner", "-o", "json", "-n", self.namespace])
+    def wait_for_sandbox(self):
+        output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-sandbox", "-o", "json", "-n", self.namespace])
         pods = json.loads(output)["items"]
-        assert pods, "no Runner Pod found"
+        assert pods, "no Sandbox Pod found"
         return pods[0]
 
     def pod_environment(self, pod):
