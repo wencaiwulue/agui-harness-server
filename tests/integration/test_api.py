@@ -127,7 +127,11 @@ def test_production_factory_wiring():
     # Test that validation works
     try:
         # Test with valid settings
-        settings = Settings(litellm_master_key="test-key")
+        settings = Settings(
+            litellm_master_key="test-key",
+            database_url="postgresql+psycopg://localhost/test",
+            always_on_enabled=True,
+        )
         from agui_harness.core.bootstrap import build_services
         build_services(settings)
     except NotImplementedError:

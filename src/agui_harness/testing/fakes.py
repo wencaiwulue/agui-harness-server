@@ -80,6 +80,9 @@ class FakeExecutionBackend:
         self.capabilities_called = True
         return {Capability.STREAMING, Capability.CANCELLATION}
 
+    async def migrate(self):
+        return None
+
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
         self._session_counter += 1
         session_id = f"exec-{self._session_counter}"
