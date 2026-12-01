@@ -43,7 +43,7 @@ async def messages(request: Request):
     approval = requires_approval(body.get("messages", []))
     if approval:
         tool_id = f"toolu-{uuid.uuid4().hex}"
-        content = [{"type": "tool_use", "id": tool_id, "name": "Write", "input": {"file_path": "LIVE_SMOKE.txt", "content": "ok"}}]
+        content = [{"type": "tool_use", "id": tool_id, "name": "mcp__workspace__workspace_write", "input": {"file_path": "LIVE_SMOKE.txt", "content": "ok"}}]
         stop_reason = "tool_use"
     else:
         content = [{"type": "text", "text": "ok"}]
