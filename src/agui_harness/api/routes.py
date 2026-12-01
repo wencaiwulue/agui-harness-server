@@ -26,6 +26,8 @@ def _heartbeat_interval(request: Request) -> float:
 @router.post("/v1/agui/runs")
 async def start_run(body: RunAgentInput, request: Request):
     user_id = current_user(request)
+    if body.forwardedProps.engine == Engine.CODEX.value:
+        raise HarnessError("INVALID_ENGINE", "Codex is not available in the native Claude architecture", 400)
     # Convert to raw dict compatible with existing services
     raw: dict[str, Any] = {
         "threadId": body.threadId,

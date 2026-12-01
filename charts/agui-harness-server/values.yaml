@@ -149,7 +149,7 @@ temporal:
     enabled: true
     retries: 30
     retryDelaySeconds: 2
-    backoffLimit: 0
+    backoffLimit: 20
     retention: 30d
   server:
     image:

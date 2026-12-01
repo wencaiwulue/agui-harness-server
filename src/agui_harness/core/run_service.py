@@ -275,6 +275,8 @@ class RunService:
                         await self.store.update_native_session_ref(session.id, native_ref)
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
+                if engine_event.kind == "approval_requested":
+                    break
 
             # After stream ends, check if run was cancelled
             current_run = await self.store.get_run(run.id)
@@ -426,6 +428,8 @@ class RunService:
                     )
                 for payload in self.mapper_events(mapper, engine_event):
                     await self.store.append_event(run, payload["type"], payload)
+                if engine_event.kind == "approval_requested":
+                    break
             if cleanup and not saw_terminal:
                 raise HarnessError("INCOMPLETE_EXECUTION", "Engine stream ended without a terminal event", 500)
             if terminal_error is not None:

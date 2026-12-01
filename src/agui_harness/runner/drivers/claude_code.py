@@ -41,6 +41,7 @@ class ClaudeCodeDriver(BaseDriver):
         self.queue: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
         self._native_session_ref: str | None = None
         self._stream_task: asyncio.Task | None = None
+        self.mirror_error = False
 
     async def start_session(self, spec) -> None:
         """Start a session with the given spec."""
@@ -158,10 +159,14 @@ class ClaudeCodeDriver(BaseDriver):
         try:
             async for msg in self.client.receive_response():
                 if isinstance(msg, MirrorErrorMessage):
+                    self.mirror_error = True
                     await self.queue.put(EngineEvent("error", {
                         "code": "EXECUTION_UNKNOWN",
                         "message": "Native session mirror failed",
                     }))
+                    hook = getattr(self, "_on_mirror_error", None)
+                    if hook is not None:
+                        await hook()
                 # Convert StreamEvent - look for text deltas
                 elif isinstance(msg, StreamEvent):
                     await self._convert_stream_event(msg)

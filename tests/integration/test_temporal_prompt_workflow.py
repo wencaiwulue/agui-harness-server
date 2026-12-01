@@ -316,7 +316,7 @@ async def test_task_12b2_http_api_acceptance():
     - Verifies persisted SUCCEEDED and inbox done status
     - Verifies SSE replay without additional workflow activity
     - Verifies RUN_ID_CONFLICT via real HTTP POST (different thread)
-    - Verifies invalid-engine case creates FAILED run/RUN_ERROR via real HTTP request
+    - Verifies Codex is rejected before creating a run or dispatching work
     """
     # Create real store and services
     store = SQLiteStore("sqlite+aiosqlite:///:memory:")
@@ -497,12 +497,12 @@ async def test_task_12b2_http_api_acceptance():
             workflows=[AgentThreadWorkflow],
             activities=[execute_turn],
         ):
-            # POST with invalid engine (different from thread's engine) - should trigger ENGINE_MISMATCH
+            # Codex is not part of the native Claude release.
             invalid_payload = {
                 "threadId": "thread-invalid",
                 "runId": "run-invalid-1",
                 "messages": [],
-                "forwardedProps": {"engine": "codex", "workspace": "default"},  # Different from CLAUDE_CODE
+                "forwardedProps": {"engine": "codex", "workspace": "default"},
             }
 
             async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client:
@@ -512,19 +512,12 @@ async def test_task_12b2_http_api_acceptance():
                     json=invalid_payload,
                     timeout=30.0
                 )
-                # Should return 200 and stream RUN_ERROR
-                assert invalid_response.status_code == 200
-                invalid_text = invalid_response.text
-                assert "RUN_ERROR" in invalid_text
-                assert "ENGINE_MISMATCH" in invalid_text
-                assert '"threadId":"thread-invalid"' in invalid_text
-                assert '"runId":"run-invalid-1"' in invalid_text
+                assert invalid_response.status_code == 400
+                assert invalid_response.json()["code"] == "INVALID_ENGINE"
 
-            # Verify the FAILED run state is correct
+            # Rejection happens before workflow dispatch and Run creation.
             verify_failed = await store2.get_run("run-invalid-1")
-            assert verify_failed is not None
-            assert verify_failed.status == RunStatus.FAILED
-            assert verify_failed.error_code == "ENGINE_MISMATCH"
+            assert verify_failed is None
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 from fastapi.testclient import TestClient
 
 from agui_harness.testing.mock_upstream import app
@@ -56,6 +58,21 @@ def test_anthropic_tool_result_completes_turn():
 
     assert response.json()["stop_reason"] == "end_turn"
     assert response.json()["content"][0]["type"] == "text"
+
+
+def test_anthropic_tool_result_can_delay_completion_for_e2e_observation(monkeypatch):
+    monkeypatch.setenv("MOCK_POST_TOOL_DELAY_SECONDS", "5")
+    sleep = AsyncMock()
+    monkeypatch.setattr("agui_harness.testing.mock_upstream.asyncio.sleep", sleep)
+    response = TestClient(app).post("/v1/messages", json={
+        "messages": [
+            {"role": "user", "content": "approval"},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu-1", "content": "ok"}]},
+        ],
+        "stream": True,
+    })
+    assert response.status_code == 200
+    sleep.assert_awaited_once_with(5.0)
 
 
 def test_openai_tool_result_completes_turn():

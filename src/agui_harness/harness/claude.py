@@ -21,13 +21,14 @@ def build_claude_options(
     env: dict[str, str],
     can_use_tool: CanUseTool | None,
     resume: bool,
+    commit_gate: SessionCommitGate | None = None,
 ) -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         tools=[],
         mcp_servers={"workspace": create_workspace_server(
             sandbox,
             session_id,
-            commit_gate=cast(SessionCommitGate, session_store),
+            commit_gate=commit_gate if commit_gate is not None else cast(SessionCommitGate, session_store),
         )},
         hooks={
             "PreToolUse": [HookMatcher(

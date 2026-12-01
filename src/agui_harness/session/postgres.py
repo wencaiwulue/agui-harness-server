@@ -74,6 +74,17 @@ class NativeEntryRow(SessionBase):
     )
 
 
+def _merge_native_payload(existing: Any, incoming: Any) -> Any:
+    if isinstance(existing, dict) and isinstance(incoming, dict):
+        merged = dict(existing)
+        for key, value in incoming.items():
+            merged[key] = _merge_native_payload(merged[key], value) if key in merged else value
+        return merged
+    if isinstance(existing, list) and isinstance(incoming, list):
+        return incoming if len(incoming) > len(existing) else existing
+    return incoming if existing is None else existing
+
+
 class PostgresSessionStore:
     def __init__(self, database_url: str, tenant_id: str, project_key: str) -> None:
         if not tenant_id or len(tenant_id) > 128:
@@ -147,12 +158,16 @@ class PostgresSessionStore:
                 entry_uuid = payload.get("uuid")
                 if entry_uuid is not None:
                     existing = await session.scalar(
-                        select(NativeEntryRow.id).where(
+                        select(NativeEntryRow).where(
                             *self._entry_scope(session_id, subpath),
                             NativeEntryRow.entry_uuid == entry_uuid,
                         )
                     )
                     if existing is not None:
+                        # A later mirror frame may carry metadata that the direct
+                        # SDK-message commit did not expose; preserve one row.
+                        existing.payload = _merge_native_payload(existing.payload, payload)
+                        existing.committed_at = now
                         continue
                 session.add(NativeEntryRow(
                     tenant_id=self.tenant_id,

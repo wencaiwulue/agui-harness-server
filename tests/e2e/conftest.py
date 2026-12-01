@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import time
 import uuid
 
 import pytest
@@ -27,10 +28,14 @@ class KindCluster:
         return f"e2e-{engine}-run-{number}-{self.test_id}"
 
     def wait_for_sandbox(self):
-        output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-sandbox", "-o", "json", "-n", self.namespace])
-        pods = json.loads(output)["items"]
-        assert pods, "no Sandbox Pod found"
-        return pods[0]
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-sandbox", "-o", "json", "-n", self.namespace])
+            pods = json.loads(output)["items"]
+            if pods:
+                return pods[0]
+            time.sleep(0.2)
+        raise AssertionError("no Sandbox Pod found")
 
     def pod_environment(self, pod):
         return {item["name"]: item.get("value") for item in pod["spec"]["containers"][0].get("env", [])}
