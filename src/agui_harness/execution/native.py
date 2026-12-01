@@ -20,6 +20,13 @@ class NativeExecutionBackend:
     def capabilities(self):
         return {Capability.STREAMING, Capability.CANCELLATION}
 
+    async def migrate(self) -> None:
+        store = PostgresSessionStore(self.database_url, "schema", "schema")
+        try:
+            await store.migrate()
+        finally:
+            await store.close()
+
     async def ensure_session(self, spec: SessionSpec) -> ExecutionSession:
         return ExecutionSession(
             id=f"native-{uuid.uuid4().hex}",

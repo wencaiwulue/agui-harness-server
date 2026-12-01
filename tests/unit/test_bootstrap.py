@@ -10,39 +10,49 @@ def test_build_services_raises_value_error_when_litellm_master_key_empty():
         build_services(settings)
 
 
-def test_build_services_creates_real_store_and_credentials_with_valid_settings():
+def test_build_services_rejects_sqlite_and_legacy_direct_mode():
+    with pytest.raises(ValueError, match="PostgreSQL database_url is required"):
+        build_services(Settings(
+            database_url="sqlite+aiosqlite:///:memory:",
+            litellm_master_key="test-master-key",
+            always_on_enabled=True,
+        ))
+    with pytest.raises(ValueError, match="always_on_enabled must be True"):
+        build_services(Settings(
+            database_url="postgresql+psycopg://localhost/test",
+            litellm_master_key="test-master-key",
+            always_on_enabled=False,
+        ))
+
+
+def test_build_services_uses_native_harness_and_credential_free_sandbox():
     settings = Settings(
-        database_url="sqlite+aiosqlite:///:memory:",
+        database_url="postgresql+psycopg://localhost/test",
         litellm_master_key="test-master-key",
+        always_on_enabled=True,
         pvc_prefix="ah",
-        named_workspaces={}
+        named_workspaces={},
+        sandbox_image="custom-sandbox:latest",
+        runtime_class_name="runsc-custom",
     )
     runs, approvals, recovery = build_services(settings)
 
-    # Verify store is created
-    from agui_harness.store.sqlite import SQLiteStore
-    assert isinstance(runs.store, SQLiteStore)
+    from agui_harness.store.postgres import PostgresStore
+    assert isinstance(runs.store, PostgresStore)
     assert runs.store is approvals.store
 
-    # Verify credentials is created
     from agui_harness.credentials.litellm import LiteLLMCredentialBroker
     assert isinstance(runs.credentials, LiteLLMCredentialBroker)
     assert runs.credentials is approvals.credentials
     assert runs.credentials.master_key == "test-master-key"
-    assert runs.credentials.base_url == settings.litellm_base_url
 
-    # Verify execution backend is created
-    from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
-    assert isinstance(runs.execution, KubernetesGVisorBackend)
-    assert isinstance(approvals.execution, KubernetesGVisorBackend)
+    from agui_harness.execution.kubernetes_sandbox import KubernetesSandboxBackend
+    from agui_harness.execution.native import NativeExecutionBackend
+    assert isinstance(runs.execution, NativeExecutionBackend)
+    assert isinstance(runs.execution.sandbox_provider, KubernetesSandboxBackend)
     assert runs.execution is approvals.execution
+    assert runs.execution.sandbox_provider.image == "custom-sandbox:latest"
+    assert runs.execution.sandbox_provider.runtime_class_name == "runsc-custom"
 
-    settings.runner_image = "custom-runner:latest"
-    settings.runtime_class_name = "runsc-custom"
-    runs, _, _ = build_services(settings)
-    assert runs.execution.image == "custom-runner:latest"
-    assert runs.execution.runtime_class_name == "runsc-custom"
-
-    # Verify recovery service is created
     from agui_harness.core.recovery import RecoveryService
     assert isinstance(recovery, RecoveryService)

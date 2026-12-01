@@ -13,6 +13,10 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
     # Validate LiteLLM master key is provided
     if not settings.litellm_master_key:
         raise ValueError("LiteLLM master key must be provided")
+    if not settings.always_on_enabled:
+        raise ValueError("always_on_enabled must be True for the native Temporal architecture")
+    if not settings.database_url.startswith(("postgresql", "postgres")):
+        raise ValueError("PostgreSQL database_url is required")
 
     # Lazy imports to avoid circular dependencies
     from kubernetes import client, config
@@ -21,17 +25,13 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
     from agui_harness.core.recovery import RecoveryService
     from agui_harness.core.run_service import RunService
     from agui_harness.credentials.litellm import LiteLLMCredentialBroker
-    from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
-    from agui_harness.store.sqlite import SQLiteStore
+    from agui_harness.execution.kubernetes_sandbox import KubernetesSandboxBackend
+    from agui_harness.execution.native import NativeExecutionBackend
+    from agui_harness.store.postgres import PostgresStore
     from agui_harness.workspace.pvc import PvcWorkspaceProvider
 
-    # Create real store and credentials
-    store: StateStore
-    if settings.database_url.startswith("postgresql"):
-        from agui_harness.store.postgres import PostgresStore
-        store = PostgresStore(settings.database_url)
-    else:
-        store = SQLiteStore(settings.database_url)
+    # PostgreSQL is the only durable store in the native architecture.
+    store: StateStore = PostgresStore(settings.database_url)
     credentials = LiteLLMCredentialBroker(settings.litellm_base_url, settings.litellm_master_key)
 
     # Load Kubernetes config
@@ -41,13 +41,14 @@ def build_services(settings: Settings) -> tuple[Any, Any, Any]:
         # Fall back to kubeconfig if not in cluster
         config.load_kube_config()
 
-    # Create execution backend and workspace provider
-    execution = KubernetesGVisorBackend(
+    # The native Harness runs in the Worker; only remote tools enter the Sandbox.
+    sandbox = KubernetesSandboxBackend(
         client.CoreV1Api(),
         settings.k8s_namespace,
-        image=settings.runner_image,
+        image=settings.sandbox_image,
         runtime_class_name=settings.runtime_class_name,
     )
+    execution = NativeExecutionBackend(settings.database_url, sandbox)
     workspace_provider = PvcWorkspaceProvider(pvc_prefix=settings.pvc_prefix, named=settings.named_workspaces or {})
 
     # Create services
