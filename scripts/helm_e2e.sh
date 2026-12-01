@@ -47,9 +47,16 @@ kind create cluster --name "$CLUSTER" --config "$BIN_DIR/kind.yaml" --kubeconfig
 
 cd "$REPO_ROOT"
 if [[ "${SKIP_IMAGE_BUILD:-0}" != "1" ]]; then
-  docker build --pull=false -f deploy/control-plane.Dockerfile -t agui-harness-control:local .
-  docker build --pull=false -f deploy/harness.Dockerfile -t agui-harness-harness:local .
-  docker build --pull=false -f deploy/sandbox.Dockerfile -t agui-harness-sandbox:local .
+  docker build --pull=false \
+    --build-arg PYTHON_IMAGE="${CONTROL_PYTHON_IMAGE:-python:3.11-slim}" \
+    -f deploy/control-plane.Dockerfile -t agui-harness-control:local .
+  docker build --pull=false \
+    --build-arg PYTHON_IMAGE="${HARNESS_PYTHON_IMAGE:-python:3.11-bookworm}" \
+    --build-arg NODE_IMAGE="${HARNESS_NODE_IMAGE:-node:22-bookworm-slim}" \
+    -f deploy/harness.Dockerfile -t agui-harness-harness:local .
+  docker build --pull=false \
+    --build-arg PYTHON_IMAGE="${SANDBOX_PYTHON_IMAGE:-python:3.11-slim}" \
+    -f deploy/sandbox.Dockerfile -t agui-harness-sandbox:local .
 fi
 kind load docker-image --name "$CLUSTER" \
   agui-harness-control:local agui-harness-harness:local agui-harness-sandbox:local
