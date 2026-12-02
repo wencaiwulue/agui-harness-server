@@ -68,6 +68,7 @@ class SessionSpec:
     lease: CredentialLease | None
     native_session_ref: str | None = None
     generation: str = "1"
+    execution_token: str = ""
 
 
 @dataclass(frozen=True)
@@ -221,6 +222,7 @@ class WorkspaceLease:
     pvc_name: str
     generation: int
     execution_token: str
+    workspace_path: str = "/workspaces/default"
 
 
 @dataclass(frozen=True)

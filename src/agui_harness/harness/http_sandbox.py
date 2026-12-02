@@ -14,12 +14,14 @@ class HttpSandbox(Sandbox):
         token: str,
         lease: str,
         generation: str,
+        execution_token: str = "",
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.lease = lease
         self.generation = generation
+        self.execution_token = execution_token
         self.transport = transport
         self.client: httpx.AsyncClient | None = None
 
@@ -33,13 +35,16 @@ class HttpSandbox(Sandbox):
         return self.client
 
     def _payload(self, tool: str, input: dict[str, Any], key: str) -> dict[str, Any]:
-        return {
+        payload = {
             "tool": tool,
             "input": input,
             "idempotency_key": key,
             "lease": self.lease,
             "generation": self.generation,
         }
+        if self.execution_token:
+            payload["execution_token"] = self.execution_token
+        return payload
 
     async def execute(self, tool: str, input: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
         try:
@@ -70,6 +75,7 @@ class HttpSandbox(Sandbox):
                     "idempotency_key": idempotency_key,
                     "lease": self.lease,
                     "generation": self.generation,
+                    **({"execution_token": self.execution_token} if self.execution_token else {}),
                 },
                 headers={"Authorization": f"Bearer {self.token}"},
             )
