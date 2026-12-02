@@ -99,6 +99,23 @@ class PostgresSessionStore:
         async with self.engine.begin() as connection:
             await connection.run_sync(SessionBase.metadata.create_all)
 
+    async def ensure_session(self, session_id: str) -> None:
+        """Persist native session identity before the first model call."""
+        parsed = str(UUID(session_id))
+        now = datetime.now(UTC)
+        async with AsyncSession(self.engine) as session, session.begin():
+            await session.execute(
+                pg_insert(NativeSessionRow)
+                .values(
+                    tenant_id=self.tenant_id,
+                    project_key=self.project_key,
+                    session_id=parsed,
+                    next_sequence=1,
+                    updated_at=now,
+                )
+                .on_conflict_do_nothing()
+            )
+
     def _parts(self, key: SessionKey | SessionListSubkeysKey) -> tuple[str, str]:
         if key["project_key"] != self.project_key:
             raise PermissionError("Session project scope does not match the authorized tenant scope")
