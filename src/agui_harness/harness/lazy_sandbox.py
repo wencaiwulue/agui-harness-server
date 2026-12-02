@@ -1,52 +1,55 @@
 import asyncio
 from typing import Any
 
-import httpx
-
-from agui_harness.errors import HarnessError
-from agui_harness.harness.http_sandbox import HttpSandbox
+from agui_harness.domain import ToolCall, WorkspaceLease
 from agui_harness.harness.ports import Sandbox
+from agui_harness.sandbox.provider import ProviderAdapter
 
 
 class LazySandbox(Sandbox):
-    def __init__(self, provider, spec, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self.provider = provider
+    def __init__(self, provider, spec, *, transport=None) -> None:
+        self.provider = ProviderAdapter(provider, transport=transport)
         self.spec = spec
-        self.transport = transport
-        self.session = None
-        self.client: HttpSandbox | None = None
+        self.handle = None
         self.lock = asyncio.Lock()
 
-    async def _ensure_client(self) -> HttpSandbox:
+    async def _ensure_handle(self):
         async with self.lock:
-            if self.client is None:
-                session = await self.provider.ensure_session(self.spec)
-                if session.runner_token is None:
-                    raise HarnessError("SANDBOX_UNAVAILABLE", "Sandbox authentication is unavailable", 503)
-                self.session = session
-                self.client = HttpSandbox(
-                    session.runner_url,
-                    token=session.runner_token,
-                    lease=session.spec.lease.provider_ref,
-                    generation=session.spec.generation,
-                    transport=self.transport,
+            if self.handle is None:
+                lease_value = getattr(self.spec, "lease", None)
+                workspace_id = lease_value.provider_ref if lease_value is not None else "default"
+                lease = WorkspaceLease(
+                    user_id=getattr(self.spec, "user_id", ""),
+                    workspace_id=workspace_id,
+                    pvc_name=getattr(self.spec, "pvc_name", ""),
+                    generation=int(getattr(self.spec, "generation", "1")),
+                    execution_token=getattr(self.spec, "execution_token", ""),
+                    workspace_path=getattr(self.spec, "workspace_path", "/workspaces/default"),
                 )
-            return self.client
+                self.handle = await self.provider.provision(lease)
+            return self.handle
 
     async def execute(self, tool: str, input: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
-        client = await self._ensure_client()
-        return await client.execute(tool, input, idempotency_key)
+        handle = await self._ensure_handle()
+        call = ToolCall(
+            id=idempotency_key,
+            session_id=getattr(self.spec, "thread_id", ""),
+            turn_id="",
+            name=tool,
+            input=input,
+            idempotency_key=idempotency_key,
+            mutating=tool in {"write", "edit", "bash"},
+        )
+        result = await self.provider.execute(handle, call)
+        return {**result.content, "is_error": result.is_error}
 
     async def cancel(self, idempotency_key: str) -> bool:
-        if self.client is None:
+        if self.handle is None:
             return False
-        return await self.client.cancel(idempotency_key)
+        return await self.provider.cancel(self.handle, idempotency_key)
 
     async def close(self) -> None:
         async with self.lock:
-            if self.client is not None:
-                await self.client.close()
-                self.client = None
-            if self.session is not None:
-                await self.provider.close(self.session)
-                self.session = None
+            if self.handle is not None:
+                await self.provider.destroy(self.handle)
+                self.handle = None

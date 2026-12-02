@@ -21,6 +21,7 @@ class SandboxService:
         max_output: int = 64_000,
         max_file_size: int = 1_000_000,
         bash_timeout: int = 120,
+        result_store=None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -30,12 +31,17 @@ class SandboxService:
         self.results: dict[str, dict[str, Any]] = {}
         self.processes: dict[str, asyncio.subprocess.Process] = {}
         self.cancelled: set[str] = set()
+        self.result_store = result_store
         self.locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def execute(self, tool: str, input: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
         if not idempotency_key:
             return self._error("idempotency_key is required")
         async with self.locks[idempotency_key]:
+            if self.result_store is not None:
+                stored = await self.result_store.get(idempotency_key)
+                if stored is not None:
+                    return copy.deepcopy(stored)
             if idempotency_key in self.results:
                 return copy.deepcopy(self.results[idempotency_key])
             if idempotency_key in self.cancelled:
@@ -51,6 +57,8 @@ class SandboxService:
             except Exception:  # noqa: BLE001 - do not expose host paths or traceback through tool results
                 result = self._error("tool execution failed")
             self.results[idempotency_key] = result
+            if self.result_store is not None:
+                await self.result_store.put(idempotency_key, copy.deepcopy(result))
             return copy.deepcopy(result)
 
     async def cancel(self, idempotency_key: str) -> bool:

@@ -25,6 +25,7 @@ from agui_harness.domain import (
     ToolCall,
     ToolCallRecord,
     ToolResult,
+    WorkspaceLease,
 )
 from agui_harness.errors import HarnessError
 from agui_harness.ports.store import StateStore
@@ -41,6 +42,7 @@ from agui_harness.store.models import (
     RunRow,
     ThreadRow,
     ToolCallRow,
+    WorkspaceLeaseRow,
 )
 
 
@@ -498,6 +500,43 @@ class SQLiteStore(StateStore):
                 raise HarnessError("NOT_FOUND", "ToolCall not found", 404)
             row.status = "UNKNOWN"
             row.execution_token = execution_token
+
+    async def acquire_workspace_lease(
+        self, user_id: str, workspace_id: str, pvc_name: str, workspace_path: str,
+        generation: int, execution_token: str,
+    ) -> WorkspaceLease:
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(WorkspaceLeaseRow, (user_id, workspace_id))
+            if row is None:
+                row = WorkspaceLeaseRow(
+                    user_id=user_id, workspace_id=workspace_id, pvc_name=pvc_name,
+                    generation=generation, execution_token=execution_token,
+                )
+                session.add(row)
+            else:
+                row.pvc_name = pvc_name
+                row.generation = generation
+                row.execution_token = execution_token
+            return WorkspaceLease(user_id, workspace_id, pvc_name, generation, execution_token, workspace_path)
+
+    async def renew_workspace_lease(self, lease: WorkspaceLease, execution_token: str) -> WorkspaceLease:
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(WorkspaceLeaseRow, (lease.user_id, lease.workspace_id))
+            if row is None or row.generation != lease.generation:
+                raise HarnessError("FENCED", "stale workspace lease", 409)
+            row.execution_token = execution_token
+            return WorkspaceLease(
+                lease.user_id, lease.workspace_id, row.pvc_name,
+                row.generation, execution_token, lease.workspace_path,
+            )
+
+    async def release_workspace_lease(self, lease: WorkspaceLease) -> None:
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(WorkspaceLeaseRow, (lease.user_id, lease.workspace_id))
+            if row is not None:
+                if row.execution_token != lease.execution_token:
+                    raise HarnessError("FENCED", "stale workspace lease", 409)
+                await session.delete(row)
 
     async def create_execution_session(
         self,
