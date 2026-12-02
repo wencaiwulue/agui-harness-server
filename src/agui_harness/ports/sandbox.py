@@ -1,0 +1,13 @@
+from typing import Protocol
+
+from agui_harness.domain import SandboxHandle, ToolCall, ToolResult, WorkspaceLease
+
+
+class SandboxProvider(Protocol):
+    async def provision(self, lease: WorkspaceLease) -> SandboxHandle: ...
+
+    async def execute(self, handle: SandboxHandle, call: ToolCall) -> ToolResult: ...
+
+    async def cancel(self, handle: SandboxHandle) -> None: ...
+
+    async def destroy(self, handle: SandboxHandle) -> None: ...
