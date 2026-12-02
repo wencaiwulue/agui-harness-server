@@ -131,6 +131,9 @@ class Run:
     request_hash: str
     error_code: str | None = None
     started_at: datetime | None = None
+    generation: int = 1
+    execution_token: str | None = None
+    native_session_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -192,6 +195,23 @@ class ToolCall:
 class ToolResult:
     content: dict[str, Any]
     is_error: bool = False
+
+
+@dataclass(frozen=True)
+class ToolCallRecord:
+    call: ToolCall
+    status: str
+    result: ToolResult | None
+    generation: int
+    execution_token: str
+
+
+@dataclass(frozen=True)
+class RecoveryBoundary:
+    run_id: str
+    generation: int
+    execution_token: str | None
+    native_session_ref: str | None
 
 
 @dataclass(frozen=True)

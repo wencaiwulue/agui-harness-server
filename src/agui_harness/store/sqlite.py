@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,6 +14,7 @@ from agui_harness.domain import (
     ExecutionSessionStatus,
     InterruptRecord,
     InterruptStatus,
+    RecoveryBoundary,
     Run,
     RunKind,
     RunStatus,
@@ -53,6 +55,23 @@ def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
         status=row.status,
         expires_at=expires_at,
         resolution_run_id=row.resolution_run_id,
+    )
+
+
+def _run_from_row(row: RunRow) -> Run:
+    started_at = row.started_at
+    if started_at is not None and started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=UTC)
+    return Run(
+        id=row.id,
+        thread_id=row.thread_id,
+        status=row.status,
+        request_hash=row.request_hash,
+        error_code=row.error_code,
+        started_at=started_at,
+        generation=row.generation,
+        execution_token=row.execution_token,
+        native_session_ref=row.native_session_ref,
     )
 
 
@@ -161,10 +180,7 @@ class SQLiteStore(StateStore):
             if existing is not None:
                 if existing.request_hash != request_hash:
                     raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
-                return Run(
-                    existing.id, existing.thread_id, existing.status, existing.request_hash,
-                    existing.error_code, existing.started_at
-                )
+                return _run_from_row(existing)
             row = RunRow(
                 id=run_id,
                 thread_id=thread_id,
@@ -173,14 +189,46 @@ class SQLiteStore(StateStore):
                 request_hash=request_hash,
             )
             session.add(row)
-            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            return _run_from_row(row)
+
+    async def begin_turn(self, run_id: str, thread_id: str, kind: RunKind, request_hash: str) -> Run:
+        return await self.create_run(run_id, thread_id, kind, request_hash)
+
+    async def allocate_execution_token(self, run_id: str) -> str:
+        token = uuid.uuid4().hex
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(RunRow, run_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Run not found", 404)
+            row.execution_token = token
+        return token
+
+    async def assert_current_execution(self, run_id: str, execution_token: str) -> None:
+        async with AsyncSession(self.engine) as session:
+            current = await session.scalar(
+                select(RunRow.execution_token).where(RunRow.id == run_id)
+            )
+            if current is None or current != execution_token:
+                raise HarnessError("FENCED", "stale execution", 409)
+
+    async def read_recovery_boundary(self, thread_id: str) -> RecoveryBoundary:
+        async with AsyncSession(self.engine) as session:
+            row = await session.scalar(
+                select(RunRow)
+                .where(RunRow.thread_id == thread_id)
+                .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                .limit(1)
+            )
+            if row is None:
+                raise HarnessError("NOT_FOUND", "No recovery boundary exists", 404)
+            return RecoveryBoundary(row.id, row.generation, row.execution_token, row.native_session_ref)
 
     async def get_run(self, run_id: str) -> Run | None:
         async with AsyncSession(self.engine) as session:
             row = await session.get(RunRow, run_id)
             if row is None:
                 return None
-            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            return _run_from_row(row)
 
     async def set_run_status(
         self,
@@ -210,7 +258,9 @@ class SQLiteStore(StateStore):
                 row.error_code = error_code
                 if status == RunStatus.RUNNING and row.started_at is None:
                     row.started_at = func.now()
-            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            await session.flush()
+            await session.refresh(row)
+            return _run_from_row(row)
 
     async def count_active_runs(self, user_id: str) -> int:
         async with AsyncSession(self.engine) as session:
@@ -405,17 +455,7 @@ class SQLiteStore(StateStore):
             rows = await session.scalars(
                 select(RunRow).where(RunRow.status.in_(statuses))
             )
-            return [
-                Run(
-                    row.id,
-                    row.thread_id,
-                    row.status,
-                    row.request_hash,
-                    row.error_code,
-                    row.started_at.replace(tzinfo=UTC) if row.started_at and row.started_at.tzinfo is None else row.started_at
-                )
-                for row in rows
-            ]
+            return [_run_from_row(row) for row in rows]
 
     async def create_interrupt(
         self,
