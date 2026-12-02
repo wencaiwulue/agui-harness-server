@@ -281,7 +281,7 @@ async def test_approval_checkpoint_is_visible_as_one_transaction(store):
     event = {"type": "RUN_FINISHED", "threadId": "thread-1", "runId": run.id,
              "outcome": {"type": "interrupt", "interrupts": [{"id": "i1"}]}}
     await store.request_approval(
-        run.id, "native-1", "tool-1", {"command": "pwd"}, True,
+        run.id, "native-1", "tool-1", "bash", {"command": "pwd"}, True,
         "i1", token, [event],
     )
     interrupted = await store.get_run(run.id)
@@ -296,7 +296,7 @@ async def test_resume_resolution_and_turn_creation_are_idempotent(store):
     # Calling the same resume twice must return the same Run and never reopen i1.
     run = await store.begin_turn("run-1", "thread-1", RunKind.PROMPT, "hash-1")
     token = await store.allocate_execution_token(run.id)
-    await store.request_approval(run.id, "native-1", "tool-1", {"command": "pwd"}, True, "i1", token, [])
+    await store.request_approval(run.id, "native-1", "tool-1", "bash", {"command": "pwd"}, True, "i1", token, [])
     first = await store.resolve_interrupts_and_create_turn(
         "thread-1", "run-2", RunKind.RESUME, "hash-2", token,
         [ApprovalDecision("i1", "resolved", True)],
@@ -910,7 +910,7 @@ async def test_recovery_boundary_has_expected_owner(store, point):
     token = await store.allocate_execution_token(run.id)
     if point != "before_approval":
         await store.request_approval(
-            run.id, f"native-{point}", "tool-1", {"command": "pwd"}, True,
+            run.id, f"native-{point}", "tool-1", "bash", {"command": "pwd"}, True,
             "i1", token, [],
         )
     if point in {"before_dispatch", "after_result"}:
