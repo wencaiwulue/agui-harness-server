@@ -33,6 +33,7 @@ class SessionStore(Protocol):
         run_id: str,
         native_session_ref: str,
         tool_call_id: str,
+        tool_name: str,
         tool_input: dict,
         mutating: bool,
         interrupt_id: str,

@@ -5,7 +5,7 @@ import uuid
 import pytest
 import pytest_asyncio
 
-from agui_harness.domain import RunKind
+from agui_harness.domain import ApprovalDecision, RunKind, RunStatus
 from agui_harness.errors import HarnessError
 
 pytestmark = pytest.mark.skipif(
@@ -170,3 +170,43 @@ async def test_stale_execution_token_is_rejected(state_store):
         await store.assert_current_execution(run.id, first)
     assert error.value.code == "FENCED"
     await store.assert_current_execution(run.id, second)
+
+
+@pytest.mark.asyncio
+async def test_approval_checkpoint_is_visible_as_one_transaction(state_store):
+    store = state_store
+    run = await store.begin_turn("run-approval", "thread-approval", RunKind.PROMPT, "hash-1")
+    token = await store.allocate_execution_token(run.id)
+    event = {"type": "RUN_FINISHED", "threadId": run.thread_id, "runId": run.id,
+             "outcome": {"type": "interrupt", "interrupts": [{"id": "i1"}]}}
+    await store.request_approval(
+        run.id, "native-1", "tool-1", "bash", {"command": "pwd"}, True,
+        "i1", token, [event],
+    )
+    interrupted = await store.get_run(run.id)
+    assert interrupted.status == RunStatus.INTERRUPTED
+    assert interrupted.native_session_ref == "native-1"
+    assert (await store.open_interrupts(run.thread_id))[0].id == "i1"
+    assert (await store.list_events(run.thread_id))[-1].payload == event
+
+
+@pytest.mark.asyncio
+async def test_resume_resolution_and_turn_creation_are_idempotent(state_store):
+    store = state_store
+    run = await store.begin_turn("run-approval", "thread-approval", RunKind.PROMPT, "hash-1")
+    token = await store.allocate_execution_token(run.id)
+    await store.request_approval(
+        run.id, "native-1", "tool-1", "bash", {"command": "pwd"}, True, "i1", token, [],
+    )
+    first = await store.resolve_interrupts_and_create_turn(
+        run.thread_id, "run-resume", RunKind.RESUME, "hash-2", token,
+        [ApprovalDecision("i1", "resolved", True)],
+    )
+    second = await store.resolve_interrupts_and_create_turn(
+        run.thread_id, "run-resume", RunKind.RESUME, "hash-2", token,
+        [ApprovalDecision("i1", "resolved", True)],
+    )
+    assert first.id == second.id
+    assert second.generation == run.generation + 1
+    assert await store.open_interrupts(run.thread_id) == []
+    assert first.request_hash == "hash-2"
