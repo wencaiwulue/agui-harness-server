@@ -1,0 +1,30 @@
+from agui_harness.domain import CredentialLease, HarnessContext, SessionSpec
+from agui_harness.harness.lazy_sandbox import LazySandbox
+from agui_harness.harness.native_claude import NativeClaudeDriver
+from agui_harness.session.postgres import PostgresSessionStore
+
+
+class ClaudeHarnessFactory:
+    def __init__(self, database_url: str, provider) -> None:
+        self.database_url = database_url
+        self.provider = provider
+
+    def create(self, context: HarnessContext, credentials: CredentialLease) -> NativeClaudeDriver:
+        spec = SessionSpec(
+            thread_id=context.session_id,
+            user_id=context.tenant_id,
+            engine=context.engine,
+            workspace_path=context.workspace_path,
+            home_path=context.home_path,
+            pvc_name=context.pvc_name,
+            model=context.model,
+            lease=credentials,
+            native_session_ref=context.native_session_ref,
+            generation=str(context.generation),
+            execution_token=context.execution_token,
+        )
+
+        def store_factory(project_key: str) -> PostgresSessionStore:
+            return PostgresSessionStore(self.database_url, context.tenant_id, project_key)
+
+        return NativeClaudeDriver(spec, store_factory, LazySandbox(self.provider, spec))

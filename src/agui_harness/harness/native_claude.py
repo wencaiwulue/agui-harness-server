@@ -3,7 +3,7 @@ import contextlib
 import hashlib
 import re
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -11,6 +11,7 @@ from typing import Any
 from claude_agent_sdk import project_key_for_directory
 from claude_agent_sdk.types import AssistantMessage, ToolUseBlock, UserMessage
 
+from agui_harness.domain import StartRunCommand, TurnCommand, TurnKind
 from agui_harness.errors import HarnessError
 from agui_harness.harness.claude import build_claude_options
 from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
@@ -176,8 +177,37 @@ class NativeClaudeDriver(ClaudeCodeDriver):
             with contextlib.suppress(Exception):
                 await interrupt()
 
+    async def run(self, command: TurnCommand):
+        self.spec = replace(
+            self.spec,
+            native_session_ref=command.native_session_ref,
+            generation=str(command.generation),
+            execution_token=command.execution_token,
+        )
+        if command.native_session_ref is not None:
+            self.native_session_id = command.native_session_ref
+        if command.kind == TurnKind.PROMPT:
+            async for event in self.start_turn(StartRunCommand(
+                command.turn_id, command.prompt, command.native_session_ref,
+            )):
+                yield event
+            return
+        if self.native_session_id is None:
+            raise ValueError("CONTINUE requires a native session reference")
+        if self.client is None:
+            await self.start_session(self.spec)
+        self._stream_task = asyncio.create_task(self._process_stream())
+        while True:
+            stream_event = await self.queue.get()
+            if stream_event is None:
+                break
+            yield stream_event
+
     async def start_session(self, spec) -> None:
         self.spec = spec
+        ensure = getattr(self.session_store, "ensure_session", None)
+        if ensure is not None:
+            await ensure(self.native_session_id)
         self.virtual_cwd.mkdir(parents=True, exist_ok=True)
         self.claude_config_dir.mkdir(parents=True, exist_ok=True)
         await super().start_session(spec)
