@@ -1,12 +1,12 @@
 import asyncio
 import os
-import socket
-import subprocess
-import time
 import uuid
 
 import pytest
 import pytest_asyncio
+
+from agui_harness.domain import RunKind
+from agui_harness.errors import HarnessError
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("AH_RUN_POSTGRES_TESTS") != "1",
@@ -14,47 +14,21 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(scope="module")
-def postgres_url():
-    container = f"agui-native-session-{uuid.uuid4().hex[:8]}"
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    subprocess.run(
-        [
-            "docker", "run", "-d", "--name", container,
-            "-p", f"{port}:5432",
-            "-e", "POSTGRES_USER=test",
-            "-e", "POSTGRES_PASSWORD=test",
-            "-e", "POSTGRES_DB=test",
-            "pgvector/pgvector:pg17",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    try:
-        for _ in range(60):
-            result = subprocess.run(
-                ["docker", "exec", container, "pg_isready", "-U", "test"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode == 0 and "accepting connections" in result.stdout:
-                break
-            time.sleep(1)
-        else:
-            raise RuntimeError("PostgreSQL did not become ready")
-        yield f"postgresql+psycopg://test:test@127.0.0.1:{port}/test"
-    finally:
-        subprocess.run(["docker", "rm", "-f", container], check=False, capture_output=True)
-
-
 @pytest_asyncio.fixture
 async def store(postgres_url):
     from agui_harness.session.postgres import PostgresSessionStore
 
     value = PostgresSessionStore(postgres_url, "alice", "alice:default")
+    await value.migrate()
+    yield value
+    await value.close()
+
+
+@pytest_asyncio.fixture
+async def state_store(postgres_url):
+    from agui_harness.store.postgres import PostgresStore
+
+    value = PostgresStore(postgres_url)
     await value.migrate()
     yield value
     await value.close()
@@ -183,3 +157,16 @@ async def test_project_scope_and_invalid_keys_fail_closed(store):
     with pytest.raises(ValueError):
         await store.append(key("not-a-uuid"), [{"type": "user"}])
     assert await store.load(key(session_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_stale_execution_token_is_rejected(state_store):
+    store = state_store
+    run = await store.begin_turn("run-1", "thread-1", RunKind.PROMPT, "hash-1")
+    first = await store.allocate_execution_token(run.id)
+    await store.assert_current_execution(run.id, first)
+    second = await store.allocate_execution_token(run.id)
+    with pytest.raises(HarnessError) as error:
+        await store.assert_current_execution(run.id, first)
+    assert error.value.code == "FENCED"
+    await store.assert_current_execution(run.id, second)

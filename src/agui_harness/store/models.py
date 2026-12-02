@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     Integer,
@@ -63,6 +64,9 @@ class RunRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    execution_token: Mapped[str | None] = mapped_column(String, nullable=True)
+    native_session_ref: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class EventRow(Base):
@@ -121,3 +125,33 @@ class CredentialLeaseRow(Base):
     revoked: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     thread_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class ToolCallRow(Base):
+    __tablename__ = "tool_calls"
+
+    session_id: Mapped[str] = mapped_column(String, primary_key=True)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    turn_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    input_json: Mapped[dict[str, Any]] = mapped_column(DialectAgnosticJSON, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False)
+    mutating: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    result_json: Mapped[dict[str, Any] | None] = mapped_column(DialectAgnosticJSON, nullable=True)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    execution_token: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class WorkspaceLeaseRow(Base):
+    __tablename__ = "workspace_leases"
+
+    user_id: Mapped[str] = mapped_column(String, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String, primary_key=True)
+    pvc_name: Mapped[str] = mapped_column(String, nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    execution_token: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())

@@ -1,3 +1,7 @@
+import socket
+import subprocess
+import time
+import uuid
 from datetime import UTC
 
 import pytest
@@ -110,3 +114,39 @@ def backend():
 def recovery(store, fake_execution, fake_credentials, settings):
     from agui_harness.core.recovery import RecoveryService
     return RecoveryService(store, fake_execution, fake_credentials, settings)
+
+
+@pytest.fixture(scope="module")
+def postgres_url():
+    container = f"agui-native-session-{uuid.uuid4().hex[:8]}"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    subprocess.run(
+        [
+            "docker", "run", "-d", "--name", container,
+            "-p", f"{port}:5432",
+            "-e", "POSTGRES_USER=test",
+            "-e", "POSTGRES_PASSWORD=test",
+            "-e", "POSTGRES_DB=test",
+            "pgvector/pgvector:pg17",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        for _ in range(60):
+            result = subprocess.run(
+                ["docker", "exec", container, "pg_isready", "-U", "test"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode == 0 and "accepting connections" in result.stdout:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("PostgreSQL did not become ready")
+        yield f"postgresql+psycopg://test:test@127.0.0.1:{port}/test"
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], check=False, capture_output=True)
