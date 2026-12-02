@@ -13,7 +13,7 @@ import subprocess
 from collections.abc import AsyncIterator
 from typing import Any
 
-from agui_harness.domain import EngineEvent
+from agui_harness.domain import EngineEvent, StartRunCommand, TurnCommand, TurnKind
 from agui_harness.errors import HarnessError
 from agui_harness.runner.drivers.base import BaseDriver
 
@@ -260,12 +260,23 @@ class CodexDriver(BaseDriver):
             }
         }
 
+    async def run(self, command: TurnCommand) -> AsyncIterator[EngineEvent]:
+        """Run a shared PROMPT or CONTINUE command through app-server."""
+        if command.kind == TurnKind.CONTINUE and not command.native_session_ref:
+            raise HarnessError("INVALID_RESUME", "CONTINUE requires a native thread reference", 400)
+        async for event in self.start_turn(StartRunCommand(
+            run_id=command.turn_id,
+            prompt=command.prompt,
+            native_session_ref=command.native_session_ref,
+        )):
+            yield event
+
     async def start_turn(self, command) -> AsyncIterator[EngineEvent]:
         """Start a turn with the given command and yield events."""
         if not self.spec:
             raise HarnessError("invalid_spec", "Session spec is required to start a turn")
 
-        if not self.rpc:
+        if not self._session_initialized:
             await self.start_session(self.spec)
 
         # Update native session ref from command if provided
