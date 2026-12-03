@@ -122,7 +122,17 @@ class ApprovalService:
 
         execute_tools = getattr(self.execution, "execute_approved_tools", None)
         if execute_tools is not None:
-            await execute_tools(session, domain_decisions)
+            try:
+                await execute_tools(session, domain_decisions)
+            except HarnessError as error:
+                await self.store.set_run_status(run.id, RunStatus.FAILED, error.code)
+                await self.store.append_event(run, "RUN_ERROR", {
+                    "type": "RUN_ERROR",
+                    "code": error.code,
+                    "message": error.message,
+                })
+                await self._cleanup_session(thread_id)
+                raise
         self.runs.schedule_resume(run, session, domain_decisions)
         return run
 
