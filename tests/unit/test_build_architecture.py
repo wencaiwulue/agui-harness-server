@@ -22,7 +22,7 @@ def test_amd64_assets_are_separate_and_use_exact_platform_names():
     assert httptools == "httptools-0.9.0-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
 
 
-def test_native_dockerfiles_use_targetarch_without_codex_assets():
+def test_native_dockerfiles_use_targetarch_and_scope_codex_to_harness():
     for name, command in (
         ("control-plane", "agui_harness.api.app"),
         ("harness", "agui_harness.temporal.worker"),
@@ -33,7 +33,10 @@ def test_native_dockerfiles_use_targetarch_without_codex_assets():
         assert "ARG TARGETARCH=" not in content
         assert "COPY wheelhouse-amd64 ./wheelhouse-amd64" in content
         assert command in content
-        assert "codex" not in content.lower()
+        if name == "harness":
+            assert "@openai/codex" in content
+        else:
+            assert "codex" not in content.lower()
 
 
 def test_kind_scripts_select_gvisor_for_host_architecture():

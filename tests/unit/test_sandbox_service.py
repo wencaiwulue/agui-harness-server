@@ -47,6 +47,21 @@ async def test_bash_uses_workspace_and_sanitized_environment(service):
     assert result["is_error"] is False
 
 
+@pytest.mark.parametrize("command", ["printf ok", ["printf", "ok"]])
+@pytest.mark.asyncio
+async def test_codex_exec_command_uses_sandbox_bash(service, command):
+    result = await service.execute("exec_command", {"command": command}, "codex-exec-1")
+    assert result["content"][0]["text"] == "ok"
+    assert result["is_error"] is False
+
+
+@pytest.mark.asyncio
+async def test_codex_exec_command_accepts_app_server_cmd_alias(service):
+    result = await service.execute("exec_command", {"cmd": "printf ok"}, "codex-exec-2")
+    assert result["content"][0]["text"] == "ok"
+    assert result["is_error"] is False
+
+
 @pytest.mark.asyncio
 async def test_same_idempotency_key_replays_cached_result(service):
     first = await service.execute("write", {"file_path": "once.txt", "content": "first"}, "same-key")

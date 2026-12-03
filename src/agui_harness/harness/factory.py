@@ -1,3 +1,5 @@
+import hashlib
+
 from agui_harness.domain import CredentialLease, Engine, HarnessContext, SessionSpec
 from agui_harness.errors import HarnessError
 from agui_harness.harness.lazy_sandbox import LazySandbox
@@ -87,5 +89,12 @@ class HarnessFactory:
             return NativeClaudeDriver(spec, store_factory, sandbox)
         if spec.engine == Engine.CODEX:
             rpc = self.rpc_factory(spec) if self.rpc_factory is not None else None
-            return CodexDriver(spec, rpc=rpc)
+            identity = hashlib.sha256(
+                f"{spec.user_id}:{spec.pvc_name}".encode()
+            ).hexdigest()
+            return CodexDriver(
+                spec,
+                rpc=rpc,
+                session_store=store_factory(f"codex-{identity}"),
+            )
         raise HarnessError("INVALID_ENGINE", f"Unsupported engine: {spec.engine}", 400)

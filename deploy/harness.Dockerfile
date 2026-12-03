@@ -6,10 +6,16 @@ FROM ${PYTHON_IMAGE} AS python
 
 FROM ${NODE_IMAGE}
 ARG TARGETARCH
+ARG CODEX_VERSION=0.144.1
+ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY --from=python /usr/local /usr/local
 RUN apt-get update && \
     apt-get install -y --no-install-recommends libssl3 libsqlite3-0 bubblewrap libpq5 && \
     rm -rf /var/lib/apt/lists/*
+RUN npm config set registry "$NPM_REGISTRY" && \
+    npm install -g "@openai/codex@${CODEX_VERSION}" && \
+    npm cache clean --force && \
+    codex --version
 RUN useradd --create-home --uid 10001 harness
 WORKDIR /opt/app
 COPY pyproject.toml ./

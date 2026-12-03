@@ -81,6 +81,14 @@ def codex_driver(fake_jsonrpc, session_spec):
     return CodexDriver(session_spec, rpc=fake_jsonrpc)
 
 
+def test_codex_uses_worker_local_virtual_workspace(codex_driver, session_spec):
+    from pathlib import Path
+
+    assert Path(codex_driver.local_workspace_path).is_relative_to(Path("/tmp"))
+    assert codex_driver.local_workspace_path != session_spec.workspace_path
+    assert Path(codex_driver.local_codex_home).is_relative_to(Path("/tmp"))
+
+
 @pytest.mark.asyncio
 async def test_start_session_initializes_protocol(codex_driver, fake_jsonrpc, session_spec):
     """Test that start_session calls initialize and initialized exactly once."""
@@ -91,6 +99,11 @@ async def test_start_session_initializes_protocol(codex_driver, fake_jsonrpc, se
     assert "initialize" in request_methods
     assert "initialized" in request_methods
     assert request_methods.index("initialize") < request_methods.index("initialized")
+    initialize = next(
+        request for request in fake_jsonrpc.requests
+        if request["method"] == "initialize"
+    )
+    assert initialize["params"]["capabilities"]["experimentalApi"] is True
 
     # Call start_session again, should NOT re-initialize
     await codex_driver.start_session(session_spec)
