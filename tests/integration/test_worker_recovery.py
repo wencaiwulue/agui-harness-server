@@ -204,6 +204,7 @@ async def test_temporal_resume_succeeds_on_replacement_worker(postgres_url):
     settings = Settings(always_on_enabled=True, litellm_master_key="test")
     try:
         async with await WorkflowEnvironment.start_time_skipping() as env:
+            recovery_started: float | None = None
             for phase in ("original", "replacement"):
                 backend = NativeExecutionBackend(postgres_url, provider, driver_factory=Driver)
                 credentials = FakeCredentialBroker()
@@ -240,6 +241,7 @@ async def test_temporal_resume_succeeds_on_replacement_worker(postgres_url):
                             await asyncio.sleep(0.02)
                         else:
                             raise AssertionError("Original Turn Activity did not finish")
+                        recovery_started = asyncio.get_running_loop().time()
                     else:
                         resume_event = await submit(store, env.client, {
                             "threadId": "thread-recovery",
@@ -255,6 +257,9 @@ async def test_temporal_resume_succeeds_on_replacement_worker(postgres_url):
                         try:
                             await env.sleep(timedelta(seconds=2))
                             await wait_for_status(store, "run-resume", RunStatus.SUCCEEDED)
+                            assert recovery_started is not None
+                            recovery_seconds = asyncio.get_running_loop().time() - recovery_started
+                            assert recovery_seconds <= 60
                         except AssertionError:
                             inbox_state = await InboxStore(store).get_event(resume_event["event_id"])
                             history = [event async for event in handle.fetch_history_events()]
