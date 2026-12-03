@@ -267,7 +267,7 @@ class CodexDriver(BaseDriver):
         # Initialize protocol exactly once per session
         if not self._session_initialized:
             await self.rpc.request("initialize", {
-                "clientInfo": {"name": "agui-harness", "version": "0.1.0"},
+                "clientInfo": {"name": "agui-harness", "version": "0.1.1"},
                 "capabilities": {"experimentalApi": True},
             })
             await self.rpc.notify("initialized", {})

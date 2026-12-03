@@ -155,6 +155,6 @@ def create_workspace_server(
 ) -> McpSdkServerConfig:
     return create_sdk_mcp_server(
         name="workspace",
-        version="0.1.0",
+        version="0.1.1",
         tools=build_workspace_tools(sandbox, session_id, commit_gate),
     )
