@@ -3,6 +3,7 @@ import contextlib
 import copy
 import os
 import re
+import shlex
 import signal
 from collections import defaultdict
 from pathlib import Path
@@ -82,6 +83,13 @@ class SandboxService:
             return await self._grep(input)
         if tool == "bash":
             return await self._bash(input, key)
+        if tool == "exec_command":
+            command = input.get("command", input.get("cmd"))
+            if isinstance(command, list):
+                if not all(isinstance(part, str) for part in command):
+                    raise SandboxError("command arguments must be strings")
+                command = shlex.join(command)
+            return await self._bash({**input, "command": command}, key)
         raise SandboxError("unsupported tool")
 
     def _path(self, value: Any) -> Path:

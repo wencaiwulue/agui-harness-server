@@ -73,7 +73,10 @@ class NativeExecutionBackend:
 
     def native_session_for(self, thread_id: str) -> str | None:
         driver = self.drivers.get(thread_id)
-        return getattr(driver, "native_session_id", None)
+        return (
+            getattr(driver, "native_session_id", None)
+            or getattr(driver, "native_session_ref", None)
+        )
 
     async def start_run(self, session: ExecutionSession, command) -> AsyncIterator[EngineEvent]:
         driver = self._driver(session)

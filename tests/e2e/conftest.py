@@ -37,6 +37,14 @@ class KindCluster:
             time.sleep(0.2)
         raise AssertionError("no Sandbox Pod found")
 
+    def restart_worker(self):
+        deployment = os.environ.get("AH_TEST_WORKER_DEPLOYMENT", "agui-harness-worker")
+        command = kubectl_cmd() + ["-n", self.namespace]
+        subprocess.check_call(command + ["rollout", "restart", f"deployment/{deployment}"])
+        subprocess.check_call(command + [
+            "rollout", "status", f"deployment/{deployment}", "--timeout=60s",
+        ])
+
     def pod_environment(self, pod):
         return {item["name"]: item.get("value") for item in pod["spec"]["containers"][0].get("env", [])}
 
@@ -48,6 +56,12 @@ class KindCluster:
             selector = policy["spec"].get("podSelector", {}).get("matchLabels", {})
             if any(pod["metadata"]["labels"].get(key) != value for key, value in selector.items()):
                 continue
+            for rule in policy["spec"].get("ingress", []):
+                for peer in rule.get("from", []):
+                    if "ipBlock" in peer:
+                        continue
+                    app = peer.get("podSelector", {}).get("matchLabels", {}).get("app")
+                    assert app in allowed, f"unexpected ingress peer: {peer}"
             for rule in policy["spec"].get("egress", []):
                 if any(port.get("port") == 53 for port in rule.get("ports", [])):
                     continue

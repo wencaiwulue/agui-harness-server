@@ -16,7 +16,7 @@ from claude_agent_sdk import (
     project_key_for_directory,
 )
 
-from agui_harness.domain import ApprovalDecision, EngineEvent
+from agui_harness.domain import ApprovalDecision, Engine, EngineEvent
 from agui_harness.errors import HarnessError
 from agui_harness.execution.native import NativeExecutionBackend
 from agui_harness.harness.native_claude import NativeClaudeDriver
@@ -168,6 +168,21 @@ async def test_native_driver_cancel_cancels_pending_sandbox_tool(session_spec):
     await driver.cancel("run-1")
     assert sandbox.cancelled == [f"{session_spec.native_session_ref or driver.native_session_id}:tool-1"]
     assert future.result().interrupt is True
+
+
+@pytest.mark.asyncio
+async def test_native_backend_reads_codex_native_session_reference(session_spec):
+    provider = FakeProvider()
+    backend = NativeExecutionBackend("postgresql+psycopg://test", provider)
+    session = await backend.ensure_session(replace(
+        session_spec,
+        engine=Engine.CODEX,
+    ))
+    driver = backend._driver(session)
+    driver.native_session_ref = "codex-native-1"
+
+    assert backend.native_session_for(session_spec.thread_id) == "codex-native-1"
+    await driver.close()
 
 
 @pytest.mark.asyncio
