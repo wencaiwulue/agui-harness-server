@@ -25,7 +25,6 @@ class ApprovalService:
             if session.spec and session.spec.lease:
                 await self.credentials.revoke(session.spec.lease)
             del self.runs.execution_for[thread_id]
-            self.runs.execution_origin.pop(thread_id, None)
 
     async def start_resume(self, user_id: str, request: dict, request_hash: str) -> Run:
         thread_id = request["threadId"]
@@ -98,34 +97,33 @@ class ApprovalService:
             elif status == "cancelled" and decision.get("payload"):
                 raise HarnessError("INVALID_RESUME", "cancelled must not carry decision payload", 409)
 
-        # 9. Check execution state
-        if thread_id not in self.runs.execution_for:
-            raise HarnessError("EXECUTION_UNKNOWN", "execution state unknown after crash", 409)
+        # 9. Rehydrate execution state and refresh credentials on any Worker.
+        session = await self.runs.restore_execution(thread_id)
 
-        # 8. Create and schedule resume run
-        run = await self.store.create_run(run_id, thread_id, RunKind.RESUME, request_hash)
-        session = self.runs.execution_for[thread_id]
-
-        domain_decisions = []
-        for decision in decisions:
-            status = decision["status"]
-            domain_status = InterruptStatus.RESOLVED if status == "resolved" else InterruptStatus.CANCELLED
-            domain_decisions.append(
-                ApprovalDecision(
-                    interrupt_id=decision["interrupt_id"],
-                    status=status,
-                    approved=decision.get("payload", {}).get("approved"),
-                    message=decision.get("payload", {}).get("message"),
-                )
+        domain_decisions = [
+            ApprovalDecision(
+                interrupt_id=decision["interrupt_id"],
+                status=decision["status"],
+                approved=decision.get("payload", {}).get("approved"),
+                message=decision.get("payload", {}).get("message"),
             )
-            await self.store.resolve_interrupt(
-                decision["interrupt_id"],
-                run.id,
-                domain_status,
-                decision.get("payload"),
-            )
+            for decision in decisions
+        ]
 
-        self.runs.schedule_resume(run, session, domain_decisions, self.runs.execution_origin[thread_id])
+        # Resolve decisions and create the next generation in one durable transaction.
+        run = await self.store.resolve_interrupts_and_create_turn(
+            thread_id,
+            run_id,
+            RunKind.RESUME,
+            request_hash,
+            session.spec.execution_token or "",
+            domain_decisions,
+        )
+
+        execute_tools = getattr(self.execution, "execute_approved_tools", None)
+        if execute_tools is not None:
+            await execute_tools(session, domain_decisions)
+        self.runs.schedule_resume(run, session, domain_decisions)
         return run
 
     async def cancel(self, user_id: str, thread_id: str, run_id: str | None = None) -> None:

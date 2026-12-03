@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import hashlib
+import json
 import re
 import uuid
 from dataclasses import asdict, replace
@@ -9,9 +10,21 @@ from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import project_key_for_directory
-from claude_agent_sdk.types import AssistantMessage, ToolUseBlock, UserMessage
+from claude_agent_sdk.types import (
+    AssistantMessage,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
 
-from agui_harness.domain import StartRunCommand, TurnCommand, TurnKind
+from agui_harness.domain import (
+    CONTINUATION_PROMPT,
+    StartRunCommand,
+    ToolCall,
+    ToolResult,
+    TurnCommand,
+    TurnKind,
+)
 from agui_harness.errors import HarnessError
 from agui_harness.harness.claude import build_claude_options
 from agui_harness.runner.drivers.claude_code import ClaudeCodeDriver
@@ -177,6 +190,19 @@ class NativeClaudeDriver(ClaudeCodeDriver):
             with contextlib.suppress(Exception):
                 await interrupt()
 
+    async def record_tool_result(self, call: ToolCall, result: ToolResult) -> None:
+        """Commit an externally executed result before continuing the model."""
+        content = result.content.get("content", result.content)
+        message = UserMessage(
+            content=[ToolResultBlock(
+                tool_use_id=call.id,
+                content=json.dumps(content, separators=(",", ":")),
+                is_error=result.is_error,
+            )],
+            uuid=str(uuid.uuid4()),
+        )
+        await self._commit_message(message)
+
     async def run(self, command: TurnCommand):
         self.spec = replace(
             self.spec,
@@ -196,6 +222,7 @@ class NativeClaudeDriver(ClaudeCodeDriver):
             raise ValueError("CONTINUE requires a native session reference")
         if self.client is None:
             await self.start_session(self.spec)
+        await self.client.query(command.prompt or CONTINUATION_PROMPT)
         self._stream_task = asyncio.create_task(self._process_stream())
         while True:
             stream_event = await self.queue.get()

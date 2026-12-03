@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -46,8 +47,10 @@ class RunService:
         self.credentials = credentials
         self.workspace_provider = workspace_provider
         self.settings = settings
-        self.execution_for: dict[str, ExecutionSession] = {}  # thread_id -> active or approval-pending session
-        self.execution_origin: dict[str, str] = {}
+        set_store = getattr(execution, "set_store", None)
+        if set_store is not None:
+            set_store(store)
+        self.execution_for: dict[str, ExecutionSession] = {}  # disposable thread_id -> session cache
         self.start_lock = asyncio.Lock()
 
     async def start_prompt(self, user_id: str, request: dict[str, Any], request_hash: str) -> Run:
@@ -117,7 +120,7 @@ class RunService:
                 raise HarnessError("QUOTA_EXCEEDED", "Too many active runs", 429)
 
             # Create run
-            run = await self.store.create_run(run_id, thread_id, RunKind.PROMPT, request_hash)
+            run = await self.store.begin_turn(run_id, thread_id, RunKind.PROMPT, request_hash)
 
         # Extract prompt from messages
         prompt = ""
@@ -138,6 +141,42 @@ class RunService:
         streamer = EventStreamer(self.store)
         async for event in streamer.run_events(run.thread_id, run.id):
             yield event
+
+    async def restore_execution(self, thread_id: str) -> ExecutionSession:
+        """Rehydrate a session and issue fresh credentials on any Worker."""
+        sessions = await self.store.active_execution_sessions_for_thread(thread_id)
+        if not sessions:
+            raise HarnessError("EXECUTION_UNKNOWN", "execution state unknown after crash", 409)
+        session = sessions[0]
+        boundary = await self.store.read_recovery_boundary(thread_id)
+        thread = await self.store.get_thread(thread_id)
+        if thread is None:
+            raise HarnessError("NOT_FOUND", "Thread not found", 404)
+        for previous_lease in await self.store.active_leases_for_thread(thread_id):
+            await self.credentials.revoke(previous_lease)
+            await self.store.revoke_lease(previous_lease.provider_ref)
+        lease = await self.credentials.issue({
+            "key_name": f"ah-run-{boundary.run_id}",
+            "models": [thread.model] if thread.model else [],
+            "user_id": thread.user_id,
+        })
+        await self.store.create_lease(
+            lease.provider_ref, lease.provider_ref, lease.endpoint, lease.expires_at, thread.id,
+        )
+        spec = replace(
+            session.spec,
+            lease=lease,
+            native_session_ref=boundary.native_session_ref or session.spec.native_session_ref,
+            generation=str(boundary.generation),
+            execution_token=boundary.execution_token or "",
+        )
+        restored = replace(
+            session,
+            native_session_ref=spec.native_session_ref,
+            spec=spec,
+        )
+        self.execution_for[thread_id] = restored
+        return restored
 
     def mapper_events(self, mapper: AguiMapper, event: EngineEvent) -> list[dict[str, Any]]:
         mapped = mapper.map(event)
@@ -170,6 +209,7 @@ class RunService:
                 pvc_name=workspace.pvc_name,
                 model=thread.model,
                 lease=lease,
+                native_session_ref=run.native_session_ref,
             )
 
             session = await self.execution.ensure_session(spec)
@@ -219,6 +259,13 @@ class RunService:
         terminal_error: EngineEvent | None = None
         try:
             await self.store.set_run_status(run.id, RunStatus.RUNNING, preserve_cancelled=True)
+            execution_token = await self.store.allocate_execution_token(run.id)
+            session = replace(session, spec=replace(
+                session.spec,
+                generation=str(run.generation),
+                execution_token=execution_token,
+            ))
+            self.execution_for[run.thread_id] = session
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
             async for engine_event in self.execution.start_run(session, command):
                 # Check if run was already cancelled - if so, stop processing
@@ -240,27 +287,9 @@ class RunService:
                 if engine_event.kind in {"completed", "error"}:
                     saw_terminal = True
                     terminal_error = engine_event if engine_event.kind == "error" else None
-                if engine_event.kind == "approval_requested":
-                    cleanup = False
-                    self.execution_for[run.thread_id] = session
-                    self.execution_origin.setdefault(run.thread_id, run.id)
-                    # Extract interrupt details from the payload
-                    payload = engine_event.payload
-                    tool_call = payload.get("tool_call", {})
-                    await self.store.create_interrupt(
-                        interrupt_id=payload["interrupt_id"],
-                        thread_id=run.thread_id,
-                        origin_run_id=run.id,
-                        tool_call_id=tool_call["id"],
-                        engine_ref=payload.get("engine_ref", "engine-1"),
-                        request=payload,
-                        ttl_seconds=payload.get("ttl_seconds", 900),
-                    )
                 if engine_event.kind == "session_ref":
-                    # Update native session ref
                     native_ref = engine_event.payload.get("reference")
                     if native_ref:
-                        # Update in-memory session
                         session = ExecutionSession(
                             id=session.id,
                             backend_ref=session.backend_ref,
@@ -271,10 +300,38 @@ class RunService:
                         )
                         if run.thread_id in self.execution_for:
                             self.execution_for[run.thread_id] = session
-                        # Persist to store
                         await self.store.update_native_session_ref(session.id, native_ref)
-                for payload in self.mapper_events(mapper, engine_event):
-                    await self.store.append_event(run, payload["type"], payload)
+                mapped_events = self.mapper_events(mapper, engine_event)
+                if engine_event.kind == "approval_requested":
+                    cleanup = False
+                    self.execution_for[run.thread_id] = session
+                    payload = engine_event.payload
+                    tool_call = payload.get("tool_call", {})
+                    native_ref = session.native_session_ref
+                    native_session_for = getattr(self.execution, "native_session_for", None)
+                    if native_ref is None and native_session_for is not None:
+                        native_ref = native_session_for(run.thread_id)
+                    await self.store.request_approval(
+                        run.id,
+                        native_ref or "",
+                        tool_call["id"],
+                        tool_call["name"],
+                        tool_call.get("input", {}),
+                        tool_call["name"] not in {"read", "glob", "grep"},
+                        payload["interrupt_id"],
+                        execution_token,
+                        mapped_events,
+                        payload.get("ttl_seconds", 900),
+                    )
+                    pause = getattr(self.execution, "pause", None)
+                    if pause is not None:
+                        await pause(session)
+                    if session.spec.lease is not None:
+                        await self.credentials.revoke(session.spec.lease)
+                        await self.store.revoke_lease(session.spec.lease.provider_ref)
+                else:
+                    for payload in mapped_events:
+                        await self.store.append_event(run, payload["type"], payload)
                 if engine_event.kind == "approval_requested":
                     break
 
@@ -320,7 +377,56 @@ class RunService:
                         raise
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
-                    self.execution_origin.pop(run.thread_id, None)
+
+    async def recover_active_turn(self, run_id: str, user_id: str) -> Run:
+        """Restart an active Turn from durable state on a replacement Worker."""
+        run = await self.store.get_run(run_id)
+        if run is None:
+            raise HarnessError("NOT_FOUND", "run not found", 404)
+        thread = await self.store.get_thread(run.thread_id)
+        if thread is None or thread.user_id != user_id:
+            raise HarnessError("FORBIDDEN", "not your thread", 403)
+        if run.status in {
+            RunStatus.SUCCEEDED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+            RunStatus.INTERRUPTED,
+        }:
+            return run
+
+        boundary = await self.store.read_recovery_boundary(run.thread_id)
+        if boundary.run_id != run.id:
+            raise HarnessError("FENCED", "a newer Turn owns this Session", 409)
+        session = await self.restore_execution(run.thread_id)
+        if not session.native_session_ref:
+            lease = session.spec.lease
+            if lease is not None:
+                await self.credentials.revoke(lease)
+                await self.store.revoke_lease(lease.provider_ref)
+            return await self.handle_orphan_run(run.id, user_id) or run
+
+        decisions: list[ApprovalDecision] = []
+        if run.kind == RunKind.RESUME:
+            interrupts = await self.store.get_interrupts(run.thread_id)
+            decisions = [
+                ApprovalDecision(
+                    interrupt_id=interrupt.id,
+                    status=(
+                        "cancelled"
+                        if interrupt.status.value == "cancelled"
+                        else "resolved"
+                    ),
+                    approved=(interrupt.response or {}).get("approved"),
+                    message=(interrupt.response or {}).get("message"),
+                )
+                for interrupt in interrupts
+                if interrupt.resolution_run_id == run.id
+            ]
+        execute_tools = getattr(self.execution, "execute_approved_tools", None)
+        if execute_tools is not None and decisions:
+            await execute_tools(session, decisions)
+        self.schedule_resume(run, session, decisions)
+        return run
 
     async def handle_orphan_run(self, run_id: str, user_id: str) -> Run | None:
         """Handle an orphan active run from a previous worker.
@@ -394,10 +500,10 @@ class RunService:
 
         return updated_run
 
-    def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
-        asyncio.create_task(self._drive_resume(run, session, decisions, origin_run_id))
+    def schedule_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision]) -> None:
+        asyncio.create_task(self._drive_resume(run, session, decisions))
 
-    async def _drive_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision], origin_run_id: str) -> None:
+    async def _drive_resume(self, run: Run, session: ExecutionSession, decisions: list[ApprovalDecision]) -> None:
         mapper = AguiMapper(run.thread_id, run.id)
         self.execution_for[run.thread_id] = session
         cleanup = True
@@ -405,29 +511,55 @@ class RunService:
         terminal_error: EngineEvent | None = None
         try:
             await self.store.set_run_status(run.id, RunStatus.RUNNING, preserve_cancelled=True)
+            execution_token = await self.store.allocate_execution_token(run.id)
+            session = replace(session, spec=replace(
+                session.spec,
+                generation=str(run.generation),
+                execution_token=execution_token,
+            ))
+            self.execution_for[run.thread_id] = session
             await self.store.append_event(run, "RUN_STARTED", {"type": "RUN_STARTED", "threadId": run.thread_id, "runId": run.id})
-            async for engine_event in self.execution.resume_run(session, origin_run_id, decisions):
+            async for engine_event in self.execution.resume_run(session, run.id, decisions):
                 if engine_event.kind in {"completed", "error"}:
                     saw_terminal = True
                     terminal_error = engine_event if engine_event.kind == "error" else None
+                if engine_event.kind == "session_ref":
+                    native_ref = engine_event.payload.get("reference")
+                    if native_ref:
+                        session = replace(session, native_session_ref=native_ref)
+                        self.execution_for[run.thread_id] = session
+                        await self.store.update_native_session_ref(session.id, native_ref)
+                mapped_events = self.mapper_events(mapper, engine_event)
                 if engine_event.kind == "approval_requested":
                     cleanup = False
                     self.execution_for[run.thread_id] = session
-                    self.execution_origin.setdefault(run.thread_id, run.id)
-                    # Extract interrupt details from the payload
                     payload = engine_event.payload
                     tool_call = payload.get("tool_call", {})
-                    await self.store.create_interrupt(
-                        interrupt_id=payload["interrupt_id"],
-                        thread_id=run.thread_id,
-                        origin_run_id=run.id,
-                        tool_call_id=tool_call["id"],
-                        engine_ref=payload.get("engine_ref", "engine-1"),
-                        request=payload,
-                        ttl_seconds=payload.get("ttl_seconds", 900),
+                    native_ref = session.native_session_ref
+                    native_session_for = getattr(self.execution, "native_session_for", None)
+                    if native_ref is None and native_session_for is not None:
+                        native_ref = native_session_for(run.thread_id)
+                    await self.store.request_approval(
+                        run.id,
+                        native_ref or "",
+                        tool_call["id"],
+                        tool_call["name"],
+                        tool_call.get("input", {}),
+                        tool_call["name"] not in {"read", "glob", "grep"},
+                        payload["interrupt_id"],
+                        execution_token,
+                        mapped_events,
+                        payload.get("ttl_seconds", 900),
                     )
-                for payload in self.mapper_events(mapper, engine_event):
-                    await self.store.append_event(run, payload["type"], payload)
+                    pause = getattr(self.execution, "pause", None)
+                    if pause is not None:
+                        await pause(session)
+                    if session.spec.lease is not None:
+                        await self.credentials.revoke(session.spec.lease)
+                        await self.store.revoke_lease(session.spec.lease.provider_ref)
+                else:
+                    for payload in mapped_events:
+                        await self.store.append_event(run, payload["type"], payload)
                 if engine_event.kind == "approval_requested":
                     break
             if cleanup and not saw_terminal:
@@ -458,4 +590,3 @@ class RunService:
                     await self.store.revoke_lease(lease.provider_ref)
                 if run.thread_id in self.execution_for:
                     del self.execution_for[run.thread_id]
-                    self.execution_origin.pop(run.thread_id, None)

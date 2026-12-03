@@ -135,6 +135,7 @@ class Run:
     generation: int = 1
     execution_token: str | None = None
     native_session_ref: str | None = None
+    kind: RunKind = RunKind.PROMPT
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,9 @@ class InterruptRecord:
 class TurnKind(str, Enum):
     PROMPT = "prompt"
     CONTINUE = "continue"
+
+
+CONTINUATION_PROMPT = "Continue from the committed session state and committed tool results."
 
 
 @dataclass(frozen=True)

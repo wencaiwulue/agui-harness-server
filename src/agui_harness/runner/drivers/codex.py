@@ -13,7 +13,13 @@ import subprocess
 from collections.abc import AsyncIterator
 from typing import Any
 
-from agui_harness.domain import EngineEvent, StartRunCommand, TurnCommand, TurnKind
+from agui_harness.domain import (
+    CONTINUATION_PROMPT,
+    EngineEvent,
+    StartRunCommand,
+    TurnCommand,
+    TurnKind,
+)
 from agui_harness.errors import HarnessError
 from agui_harness.runner.drivers.base import BaseDriver
 
@@ -308,7 +314,7 @@ class CodexDriver(BaseDriver):
         # Start turn
         turn_response = await self.rpc.request("turn/start", {
             "threadId": self.thread_id,
-            "input": [{"type": "text", "text": command.prompt}],
+            "input": [{"type": "text", "text": command.prompt or CONTINUATION_PROMPT}],
             "approvalPolicy": "on-request",
             "sandboxPolicy": {
                 "type": "workspaceWrite",

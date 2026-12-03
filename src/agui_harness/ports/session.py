@@ -39,6 +39,7 @@ class SessionStore(Protocol):
         interrupt_id: str,
         execution_token: str,
         public_events: list[dict],
+        ttl_seconds: int = 900,
     ) -> None: ...
 
     async def resolve_interrupts_and_create_turn(
