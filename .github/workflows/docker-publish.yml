@@ -95,7 +95,7 @@ jobs:
         working-directory: release
         run: |
           python -m pip install --upgrade pip
-          python -m pip install httpx==0.28.1
+          python -m pip install requests==2.34.2
           python "$GITHUB_WORKSPACE/publishing-tools/scripts/prepare-build-assets.py" --arch arm64
           python "$GITHUB_WORKSPACE/publishing-tools/scripts/prepare-build-assets.py" --arch amd64
 
