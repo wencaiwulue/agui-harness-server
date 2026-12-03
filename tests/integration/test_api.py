@@ -9,14 +9,14 @@ def test_cross_user_thread_is_forbidden(client):
     assert response.status_code == 403
 
 
-def test_codex_engine_is_not_available(client):
+def test_codex_engine_is_available(client):
     payload = run_payload()
-    payload["threadId"] = "unsupported-codex"
-    payload["runId"] = "unsupported-codex-run"
+    payload["threadId"] = "supported-codex"
+    payload["runId"] = "supported-codex-run"
     payload["forwardedProps"]["engine"] = "codex"
     response = client.post("/v1/agui/runs", headers={"X-User-ID": "alice"}, json=payload)
-    assert response.status_code == 400
-    assert response.json()["code"] == "INVALID_ENGINE"
+    assert response.status_code == 200
+    assert '"type":"RUN_FINISHED"' in response.text
 
 
 def test_run_stream(client):

@@ -111,6 +111,7 @@ async def test_task_12b2_e2e_with_real_store_and_inbox():
     3. store.get_run retrieves persisted run
     4. Terminal waiting and verification
     5. Resume payload coverage
+    6. Codex engine acceptance
     """
     # Create real store and services
     store = SQLiteStore("sqlite+aiosqlite:///:memory:")
@@ -316,7 +317,7 @@ async def test_task_12b2_http_api_acceptance():
     - Verifies persisted SUCCEEDED and inbox done status
     - Verifies SSE replay without additional workflow activity
     - Verifies RUN_ID_CONFLICT via real HTTP POST (different thread)
-    - Verifies Codex is rejected before creating a run or dispatching work
+    - Verifies Codex is accepted through the same public contract
     """
     # Create real store and services
     store = SQLiteStore("sqlite+aiosqlite:///:memory:")
@@ -473,7 +474,7 @@ async def test_task_12b2_http_api_acceptance():
     # Now test invalid-engine case - real HTTP request, no pre-created FAILED run
     store2 = SQLiteStore("sqlite+aiosqlite:///:memory:")
     await store2.migrate()
-    await store2.create_thread("thread-invalid", "alice", "default", Engine.CLAUDE_CODE, None)
+    await store2.create_thread("thread-invalid", "alice", "default", Engine.CODEX, None)
 
     execution2 = FakeExecutionBackend([EngineEvent("completed")])
     runs2 = RunService(store2, execution2, credentials, workspace_provider, settings)
@@ -497,27 +498,27 @@ async def test_task_12b2_http_api_acceptance():
             workflows=[AgentThreadWorkflow],
             activities=[execute_turn],
         ):
-            # Codex is not part of the native Claude release.
-            invalid_payload = {
+            # Codex uses the same AG-UI and Temporal path as Claude.
+            codex_payload = {
                 "threadId": "thread-invalid",
-                "runId": "run-invalid-1",
+                "runId": "run-codex-1",
                 "messages": [],
                 "forwardedProps": {"engine": "codex", "workspace": "default"},
             }
 
             async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client:
-                invalid_response = await client.post(
+                codex_response = await client.post(
                     "/v1/agui/runs",
                     headers={"X-User-ID": "alice"},
-                    json=invalid_payload,
+                    json=codex_payload,
                     timeout=30.0
                 )
-                assert invalid_response.status_code == 400
-                assert invalid_response.json()["code"] == "INVALID_ENGINE"
+                assert codex_response.status_code == 200
+                assert "RUN_FINISHED" in codex_response.text
 
-            # Rejection happens before workflow dispatch and Run creation.
-            verify_failed = await store2.get_run("run-invalid-1")
-            assert verify_failed is None
+            codex_run = await store2.get_run("run-codex-1")
+            assert codex_run is not None
+            assert codex_run.status == RunStatus.SUCCEEDED
 
 
 @pytest.mark.asyncio
