@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-FastAPI service that exposes Claude Code and Codex through one AG-UI-over-SSE API. It provides tenant-scoped threads and runs, persisted event history, idempotent execution, and AG-UI interrupt/resume approvals. Real harness processes run in short-lived gVisor Pods and receive scoped LiteLLM virtual keys rather than upstream keys.
+FastAPI service that exposes Claude Code and Codex through one AG-UI-over-SSE API. It provides tenant-scoped threads and runs, persisted event history, idempotent execution, and AG-UI interrupt/resume approvals. Harness processes run in Temporal Workers; workspace tools run in on-demand gVisor Sandbox Pods. PostgreSQL owns durable recovery state, and LiteLLM alone holds upstream credentials.
 
 ## Requirements
 
@@ -36,7 +36,7 @@ Configuration uses the `AH_` prefix:
 | `AH_LITELLM_BASE_URL` | `http://litellm:4000` | Credential broker and model gateway |
 | `AH_LITELLM_MASTER_KEY` | required | Used only by the control plane |
 | `AH_K8S_NAMESPACE` | `default` | Namespace for Runner resources |
-| `AH_RUNNER_IMAGE` | `agui-harness-runner:local` | Runner image |
+| `AH_SANDBOX_IMAGE` | `agui-harness-sandbox:local` | On-demand Sandbox image |
 | `AH_PVC_PREFIX` | `ah` | Per-user PVC name prefix |
 | `AH_ENGINE_MODELS` | `{"claude_code": [], "codex": []}` | Optional per-engine model allowlist |
 | `AH_ALWAYS_ON_ENABLED` | `false` | Enable Temporal-based always-on mode |
@@ -54,7 +54,7 @@ The supplied `deploy/litellm-config.yaml` maps:
 
 ## Run the control plane
 
-Use exactly one Uvicorn worker. In-memory execution-session ownership and the process-local start lock are not safe to share across workers or replicas.
+The API process validates requests, commits inbox events, dispatches Temporal work, and replays SSE. Temporal Workers own Harness execution. Approval resume rehydrates durable state and fresh credentials, so it does not depend on the Worker that created the approval.
 
 ```bash
 export AH_LITELLM_MASTER_KEY="development-key"
@@ -122,10 +122,11 @@ A maintainable Chart is available at [`charts/agui-harness-server`](charts/agui-
 
 | Component | Image |
 |---|---|
-| Control plane and Temporal Worker | `ghcr.io/wencaiwulue/harness-server-control` |
-| Ephemeral Harness Runner | `ghcr.io/wencaiwulue/harness-server-runner` |
+| Control plane API | `ghcr.io/wencaiwulue/harness-server-control` |
+| Temporal Worker and Harness | `ghcr.io/wencaiwulue/harness-server-harness` |
+| On-demand gVisor Sandbox | `ghcr.io/wencaiwulue/harness-server-sandbox` |
 
-Both images support `linux/amd64` and `linux/arm64`. Stable version tags publish both `0.0.2`-style and `v0.0.2`-style tags and move `latest`; prereleases do not move `latest`. Pin an explicit version for production rather than relying on `latest`.
+All images support `linux/amd64` and `linux/arm64`. Stable version tags publish both `0.1.0`-style and `v0.1.0`-style tags and move `latest`; prereleases do not move `latest`. Pin an explicit version for production rather than relying on `latest`.
 
 After the workflow reaches the default branch, maintainers can backfill the existing release without moving its tag:
 
@@ -397,28 +398,29 @@ The script outputs a JSON summary with:
 
 - Every thread, event, workspace, approval, and execution lookup is authorized against the configured user header. Do not expose this header directly to untrusted clients without a trusted identity gateway.
 - Arbitrary cwd, MCP, model, network, and sandbox configuration is not accepted through `forwardedProps`.
-- Runner Pods have no ServiceAccount token, use a read-only root filesystem, drop all capabilities, use seccomp and resource limits, and mount only the user's PVC.
-- NetworkPolicies default to deny. Runner traffic is limited to the control plane, LiteLLM, and DNS. Control-plane API egress is limited to private CIDRs on the Kubernetes API ports.
-- Upstream keys remain in LiteLLM. Run-scoped virtual keys and Runner tokens are not persisted in SQLite, events, or application logs.
+- Sandbox Pods have no ServiceAccount token, use a read-only root filesystem, drop all capabilities, use seccomp and resource limits, and mount only the user's PVC.
+- NetworkPolicies default to deny. Sandbox ingress is limited to Temporal Worker Pods, and Sandbox Pods receive no upstream credentials or default upstream network access.
+- Upstream keys remain in LiteLLM. Scoped Virtual Keys are issued only to the Harness; upstream keys, Virtual Keys, runner tokens and ServiceAccount tokens never enter Sandbox Pods. Credentials are not written to Temporal payloads, AG-UI events, PostgreSQL plaintext fields, or application logs.
 - A repeated `runId` with the same canonical request hash replays stored events; a different body is rejected. Open interrupts block ordinary new prompts and must all be resolved in one resume.
 
 ## kind + gVisor verification
 
-Prepare offline image assets and build both images:
+Prepare offline Python assets and build the three images:
 
 ```bash
 .venv/bin/python scripts/prepare-build-assets.py
 docker build -f deploy/control-plane.Dockerfile -t agui-harness-control:local .
-docker build -f deploy/runner.Dockerfile -t agui-harness-runner:local .
+docker build -f deploy/harness.Dockerfile -t agui-harness-harness:local .
+docker build -f deploy/sandbox.Dockerfile -t agui-harness-sandbox:local .
 ```
 
 Run the complete kind test:
 
 ```bash
-scripts/kind_e2e.sh
+scripts/helm_e2e.sh
 ```
 
-The script installs runsc, its containerd shim, and `gvisor-bin`, creates the cluster, loads images, waits for control-plane and mock-upstream readiness, verifies actual Runner-to-LiteLLM connectivity, and runs approval flows for both engines.
+The script installs runsc, its containerd shim, and `gvisor-bin`, creates the cluster, loads images, and waits for PostgreSQL, Temporal, the API, Workers, LiteLLM, and the mock upstream. For both Claude and Codex, the E2E test reaches an approval, replaces the Worker, resumes through the replacement, and verifies the gVisor Sandbox credential and network boundary.
 
 Useful options:
 
@@ -426,16 +428,10 @@ Useful options:
 # Reuse prebuilt images and a cached tarball; preserve the cluster and namespace.
 KEEP_KIND=1 SKIP_IMAGE_BUILD=1 \
 GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zst" \
-  scripts/kind_e2e.sh
+  scripts/helm_e2e.sh
 ```
 
-`GVISOR_URL` can override the download location. `KEEP_KIND=1` preserves the cluster, namespace, kubeconfig, and runtime assets for debugging. Otherwise all are deleted on exit.
-
-Verified in this worktree:
-- 190 fake-driven tests passed.
-- The clean kind + gVisor smoke passed for both `claude_code` and `codex`, including approval resume, and passed again after review fixes.
-- Claude live smoke returned `{"engine": "claude_code", "threadId": "live-54bea2b2-b2ed-40a7-9f4e-9c58574a4a24", "status": "ok"}`.
-- Codex live smoke returned `{"engine": "codex", "threadId": "live-ba1fb0b2-97f0-4532-8fb7-7c159f0edb8b", "status": "ok"}`.
+`GVISOR_URL` can override the download location. `KEEP_KIND=1` preserves the cluster, namespace, kubeconfig, and runtime assets for debugging. Otherwise all are deleted on exit. For networks where kind nodes cannot resolve public registries, `E2E_MIRROR=1` pulls mirrored dependencies on the host and preloads them; `CNPG_IMAGE`, `NPM_REGISTRY`, and the image build variables provide explicit overrides.
 
 ## Live upstream smoke
 
@@ -461,15 +457,15 @@ Live verification requires a running LiteLLM with authorized Bailian/DeepSeek ro
 
 A passing run prints `{"engine": "...", "threadId": "...", "status": "ok"}`, verifies the tool result and event replay, checks that the file contains exactly `ok`, and removes the file.
 
-Live verification used the existing Claude Code-compatible `ANTHROPIC_AUTH_TOKEN` configuration and the Ark `kimi-k3-1-pro-261024` model through a real LiteLLM proxy and temporary PostgreSQL instance. It validates real upstream streaming and tool/approval compatibility; it's not a DeepSeek or Bailian-specific certification. No credential values are stored in this repository.
+Cluster verification uses the mock upstream and does not establish real upstream compatibility. Run the live smoke for each engine with authorized routes before claiming provider compatibility. No credential values are stored in this repository.
 
 ## Recovery semantics
 
-- Startup runs database migration before reconciliation.
-- Queued/running work from a previous control-plane process is failed with `EXECUTION_LOST`; it is never automatically replayed.
-- Open interrupts from a previous process are invalidated. Execution after an approval decision is not assumed to have succeeded.
-- Pod loss and approval-time process loss are not recoverable. Such requests return execution-lost/unknown errors rather than reconstructing an approval snapshot.
-- Completed runs and their event histories remain available for replay.
+- PostgreSQL atomically commits the native session reference, ToolCall, open approval, public events, and `INTERRUPTED` state before the Harness closes and its credential lease is revoked.
+- Any replacement Worker can rehydrate the Session, issue fresh scoped credentials, execute approved tools idempotently, commit their results, and start a new native continuation without the old SDK Future or process-local driver.
+- A committed tool result is reused without re-execution. A mutating ToolCall whose dispatch outcome is unknown returns `EXECUTION_UNKNOWN` and is never automatically replayed.
+- Active Turns without a durable native checkpoint fail safely instead of guessing whether side effects occurred.
+- Completed Runs and their event histories remain replayable. Workflow history continuation carries only stable IDs, generation, and pending interrupt IDs, not transcripts or credentials.
 - Approval and execution deadlines clean up only the affected thread's session and lease.
 
 ## Tests and static checks
@@ -501,4 +497,4 @@ These verify:
 - All secrets are referenced, not inlined
 - agui-harness-worker and control-plane have correct configuration
 
-Ruff and mypy currently report existing and newly identified style/typing debt; they are not claimed as passing. Real upstream compatibility must be established with the live smoke commands above before release.
+Run Ruff and mypy before submitting changes. Real upstream compatibility must be established separately with the live smoke commands above; fake-driven and mock-upstream cluster tests are not a substitute.

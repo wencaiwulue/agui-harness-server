@@ -338,6 +338,7 @@ async def test_main_correctly_wires_memory_service():
         mock_runs = MagicMock()
         mock_runs.store.migrate = AsyncMock()
         mock_runs.store.close = AsyncMock()
+        mock_runs.execution.migrate = AsyncMock()
         mock_approvals = MagicMock()
         mock_build.return_value = (mock_runs, mock_approvals, MagicMock())
 
@@ -378,6 +379,7 @@ async def test_main_correctly_wires_memory_service():
 
         # Verify store migration was called
         assert mock_runs.store.migrate.called
+        assert mock_runs.execution.migrate.called
 
         # Verify services were configured (now with inbox as 3rd parameter)
         assert mock_configure.called

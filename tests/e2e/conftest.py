@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import time
 import uuid
 
 import pytest
@@ -26,11 +27,23 @@ class KindCluster:
     def run_id(self, engine, number):
         return f"e2e-{engine}-run-{number}-{self.test_id}"
 
-    def wait_for_runner(self):
-        output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-runner", "-o", "json", "-n", self.namespace])
-        pods = json.loads(output)["items"]
-        assert pods, "no Runner Pod found"
-        return pods[0]
+    def wait_for_sandbox(self):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            output = subprocess.check_output(kubectl_cmd() + ["get", "pods", "-l", "app=agui-harness-sandbox", "-o", "json", "-n", self.namespace])
+            pods = json.loads(output)["items"]
+            if pods:
+                return pods[0]
+            time.sleep(0.2)
+        raise AssertionError("no Sandbox Pod found")
+
+    def restart_worker(self):
+        deployment = os.environ.get("AH_TEST_WORKER_DEPLOYMENT", "agui-harness-worker")
+        command = kubectl_cmd() + ["-n", self.namespace]
+        subprocess.check_call(command + ["rollout", "restart", f"deployment/{deployment}"])
+        subprocess.check_call(command + [
+            "rollout", "status", f"deployment/{deployment}", "--timeout=60s",
+        ])
 
     def pod_environment(self, pod):
         return {item["name"]: item.get("value") for item in pod["spec"]["containers"][0].get("env", [])}
@@ -43,6 +56,12 @@ class KindCluster:
             selector = policy["spec"].get("podSelector", {}).get("matchLabels", {})
             if any(pod["metadata"]["labels"].get(key) != value for key, value in selector.items()):
                 continue
+            for rule in policy["spec"].get("ingress", []):
+                for peer in rule.get("from", []):
+                    if "ipBlock" in peer:
+                        continue
+                    app = peer.get("podSelector", {}).get("matchLabels", {}).get("app")
+                    assert app in allowed, f"unexpected ingress peer: {peer}"
             for rule in policy["spec"].get("egress", []):
                 if any(port.get("port") == 53 for port in rule.get("ports", [])):
                     continue

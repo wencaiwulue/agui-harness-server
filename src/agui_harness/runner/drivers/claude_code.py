@@ -12,6 +12,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import (
     AssistantMessage,
+    MirrorErrorMessage,
     PermissionResultAllow,
     PermissionResultDeny,
     ResultMessage,
@@ -24,6 +25,7 @@ from claude_agent_sdk.types import (
 )
 
 from agui_harness.domain import ApprovalDecision, EngineEvent
+from agui_harness.errors import HarnessError
 from agui_harness.runner.drivers.base import BaseDriver
 
 
@@ -39,6 +41,7 @@ class ClaudeCodeDriver(BaseDriver):
         self.queue: asyncio.Queue[EngineEvent | None] = asyncio.Queue()
         self._native_session_ref: str | None = None
         self._stream_task: asyncio.Task | None = None
+        self.mirror_error = False
 
     async def start_session(self, spec) -> None:
         """Start a session with the given spec."""
@@ -155,8 +158,17 @@ class ClaudeCodeDriver(BaseDriver):
         """Process the response stream and convert SDK events to EngineEvents."""
         try:
             async for msg in self.client.receive_response():
+                if isinstance(msg, MirrorErrorMessage):
+                    self.mirror_error = True
+                    await self.queue.put(EngineEvent("error", {
+                        "code": "EXECUTION_UNKNOWN",
+                        "message": "Native session mirror failed",
+                    }))
+                    hook = getattr(self, "_on_mirror_error", None)
+                    if hook is not None:
+                        await hook()
                 # Convert StreamEvent - look for text deltas
-                if isinstance(msg, StreamEvent):
+                elif isinstance(msg, StreamEvent):
                     await self._convert_stream_event(msg)
 
                 # Convert AssistantMessage - look for content blocks
@@ -171,6 +183,11 @@ class ClaudeCodeDriver(BaseDriver):
                 elif isinstance(msg, ResultMessage):
                     await self._convert_result_message(msg)
 
+        except HarnessError as error:
+            await self.queue.put(EngineEvent("error", {
+                "code": error.code,
+                "message": error.message,
+            }))
         except Exception as error:  # noqa: BLE001
             # Catch all exceptions from external SDK to ensure proper cleanup and error redaction
             await self.queue.put(EngineEvent("error", {

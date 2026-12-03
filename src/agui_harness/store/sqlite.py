@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -7,18 +8,24 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from agui_harness.domain import (
+    ApprovalDecision,
     CredentialLease,
     Engine,
     ExecutionSession,
     ExecutionSessionStatus,
     InterruptRecord,
     InterruptStatus,
+    RecoveryBoundary,
     Run,
     RunKind,
     RunStatus,
     SessionSpec,
     StoredEvent,
     Thread,
+    ToolCall,
+    ToolCallRecord,
+    ToolResult,
+    WorkspaceLease,
 )
 from agui_harness.errors import HarnessError
 from agui_harness.ports.store import StateStore
@@ -34,6 +41,8 @@ from agui_harness.store.models import (
     InterruptRow,
     RunRow,
     ThreadRow,
+    ToolCallRow,
+    WorkspaceLeaseRow,
 )
 
 
@@ -54,6 +63,40 @@ def _interrupt_row_to_record(row: InterruptRow) -> InterruptRecord:
         expires_at=expires_at,
         resolution_run_id=row.resolution_run_id,
     )
+
+
+def _run_from_row(row: RunRow) -> Run:
+    started_at = row.started_at
+    if started_at is not None and started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=UTC)
+    return Run(
+        id=row.id,
+        thread_id=row.thread_id,
+        status=row.status,
+        request_hash=row.request_hash,
+        error_code=row.error_code,
+        started_at=started_at,
+        generation=row.generation,
+        execution_token=row.execution_token,
+        native_session_ref=row.native_session_ref,
+        kind=row.kind,
+    )
+
+
+def _tool_call_from_row(row: ToolCallRow) -> ToolCallRecord:
+    call = ToolCall(
+        id=row.id,
+        session_id=row.session_id,
+        turn_id=row.turn_id,
+        name=row.name,
+        input=row.input_json,
+        idempotency_key=row.idempotency_key,
+        mutating=row.mutating,
+    )
+    result = None
+    if row.result_json is not None:
+        result = ToolResult(row.result_json["content"], row.result_json.get("is_error", False))
+    return ToolCallRecord(call, row.status, result, row.generation, row.execution_token)
 
 
 class SQLiteStore(StateStore):
@@ -161,10 +204,7 @@ class SQLiteStore(StateStore):
             if existing is not None:
                 if existing.request_hash != request_hash:
                     raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
-                return Run(
-                    existing.id, existing.thread_id, existing.status, existing.request_hash,
-                    existing.error_code, existing.started_at
-                )
+                return _run_from_row(existing)
             row = RunRow(
                 id=run_id,
                 thread_id=thread_id,
@@ -173,14 +213,73 @@ class SQLiteStore(StateStore):
                 request_hash=request_hash,
             )
             session.add(row)
-            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            await session.flush()
+            await session.refresh(row)
+            return _run_from_row(row)
+
+    async def begin_turn(self, run_id: str, thread_id: str, kind: RunKind, request_hash: str) -> Run:
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            existing = await session.get(RunRow, run_id)
+            if existing is not None:
+                if existing.request_hash != request_hash:
+                    raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
+                return _run_from_row(existing)
+            previous = await session.scalar(
+                select(RunRow)
+                .where(RunRow.thread_id == thread_id)
+                .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                .limit(1)
+            )
+            row = RunRow(
+                id=run_id,
+                thread_id=thread_id,
+                kind=kind,
+                status=RunStatus.QUEUED,
+                request_hash=request_hash,
+                generation=(previous.generation + 1) if previous is not None else 1,
+                native_session_ref=previous.native_session_ref if previous is not None else None,
+            )
+            session.add(row)
+            await session.flush()
+            await session.refresh(row)
+            return _run_from_row(row)
+
+    async def allocate_execution_token(self, run_id: str) -> str:
+        token = uuid.uuid4().hex
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(RunRow, run_id)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "Run not found", 404)
+            row.execution_token = token
+        return token
+
+    async def assert_current_execution(self, run_id: str, execution_token: str) -> None:
+        async with AsyncSession(self.engine) as session:
+            current = await session.scalar(
+                select(RunRow.execution_token).where(RunRow.id == run_id)
+            )
+            if current is None or current != execution_token:
+                raise HarnessError("FENCED", "stale execution", 409)
+
+    async def read_recovery_boundary(self, thread_id: str) -> RecoveryBoundary:
+        async with AsyncSession(self.engine) as session:
+            row = await session.scalar(
+                select(RunRow)
+                .where(RunRow.thread_id == thread_id)
+                .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                .limit(1)
+            )
+            if row is None:
+                raise HarnessError("NOT_FOUND", "No recovery boundary exists", 404)
+            return RecoveryBoundary(row.id, row.generation, row.execution_token, row.native_session_ref)
 
     async def get_run(self, run_id: str) -> Run | None:
         async with AsyncSession(self.engine) as session:
             row = await session.get(RunRow, run_id)
             if row is None:
                 return None
-            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            return _run_from_row(row)
 
     async def set_run_status(
         self,
@@ -210,7 +309,9 @@ class SQLiteStore(StateStore):
                 row.error_code = error_code
                 if status == RunStatus.RUNNING and row.started_at is None:
                     row.started_at = func.now()
-            return Run(row.id, row.thread_id, row.status, row.request_hash, row.error_code, row.started_at)
+            await session.flush()
+            await session.refresh(row)
+            return _run_from_row(row)
 
     async def count_active_runs(self, user_id: str) -> int:
         async with AsyncSession(self.engine) as session:
@@ -260,6 +361,222 @@ class SQLiteStore(StateStore):
                 StoredEvent(row.seq, row.thread_id, row.run_id, row.type, row.payload_json)
                 for row in rows
             ]
+
+    async def request_approval(
+        self,
+        run_id: str,
+        native_session_ref: str,
+        tool_call_id: str,
+        tool_name: str,
+        tool_input: dict[str, Any],
+        mutating: bool,
+        interrupt_id: str,
+        execution_token: str,
+        public_events: list[dict[str, Any]],
+        ttl_seconds: int = 900,
+    ) -> None:
+        async with AsyncSession(self.engine) as session, session.begin():
+            run = await session.get(RunRow, run_id)
+            if run is None:
+                raise HarnessError("NOT_FOUND", "Run not found", 404)
+            if run.execution_token != execution_token:
+                raise HarnessError("FENCED", "stale execution", 409)
+            existing_interrupt = await session.get(InterruptRow, interrupt_id)
+            if existing_interrupt is not None:
+                if existing_interrupt.origin_run_id == run.id:
+                    return
+                raise HarnessError(
+                    "INTERRUPT_CONFLICT",
+                    "Interrupt ID already belongs to another Run",
+                    409,
+                )
+            run.native_session_ref = native_session_ref
+            run.status = RunStatus.INTERRUPTED
+            run.error_code = None
+            session.add(ToolCallRow(
+                session_id=run.thread_id,
+                id=tool_call_id,
+                turn_id=run.id,
+                name=tool_name,
+                input_json=tool_input,
+                idempotency_key=f"{run.thread_id}:{tool_call_id}",
+                mutating=mutating,
+                status="APPROVAL_REQUIRED",
+                generation=run.generation,
+                execution_token=execution_token,
+            ))
+            session.add(InterruptRow(
+                id=interrupt_id,
+                thread_id=run.thread_id,
+                origin_run_id=run.id,
+                tool_call_id=tool_call_id,
+                engine_ref=tool_call_id,
+                request_json={"tool_name": tool_name, "input": tool_input},
+                status=InterruptStatus.OPEN,
+                expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=ttl_seconds),
+            ))
+            for event in public_events:
+                next_seq = await session.scalar(
+                    select(func.coalesce(func.max(EventRow.seq), 0) + 1)
+                    .where(EventRow.thread_id == run.thread_id)
+                )
+                session.add(EventRow(
+                    thread_id=run.thread_id,
+                    run_id=run.id,
+                    seq=next_seq,
+                    type=event["type"],
+                    payload_json=event,
+                ))
+
+    async def resolve_interrupts_and_create_turn(
+        self,
+        thread_id: str,
+        run_id: str,
+        kind: RunKind,
+        request_hash: str,
+        execution_token: str,
+        decisions: list[ApprovalDecision],
+    ) -> Run:
+        async with AsyncSession(self.engine) as session, session.begin():
+            existing = await session.get(RunRow, run_id)
+            if existing is not None:
+                if existing.request_hash != request_hash:
+                    raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
+                return _run_from_row(existing)
+            previous = await session.scalar(
+                select(RunRow).where(RunRow.thread_id == thread_id)
+                .order_by(RunRow.created_at.desc(), RunRow.id.desc()).limit(1)
+            )
+            if previous is None:
+                raise HarnessError("NOT_FOUND", "Thread has no execution history", 404)
+            if previous.execution_token != execution_token:
+                raise HarnessError("FENCED", "stale execution", 409)
+            open_rows = await session.scalars(
+                select(InterruptRow).where(
+                    InterruptRow.thread_id == thread_id,
+                    InterruptRow.status == InterruptStatus.OPEN,
+                ).with_for_update()
+            )
+            open_items = list(open_rows)
+            expected = {item.id for item in open_items}
+            provided = [decision.interrupt_id for decision in decisions]
+            if not open_items or set(provided) != expected or len(provided) != len(expected):
+                raise HarnessError("INVALID_RESUME", "resume must resolve every open interrupt", 409)
+            by_id = {item.id: item for item in open_items}
+            for decision in decisions:
+                row = by_id[decision.interrupt_id]
+                row.status = (
+                    InterruptStatus.CANCELLED
+                    if decision.status == "cancelled"
+                    else InterruptStatus.RESOLVED
+                )
+                row.response_json = {"approved": decision.approved, "message": decision.message}
+                row.resolution_run_id = run_id
+            session.add(RunRow(
+                id=run_id,
+                thread_id=thread_id,
+                kind=kind,
+                status=RunStatus.QUEUED,
+                request_hash=request_hash,
+                generation=previous.generation + 1,
+                execution_token=execution_token,
+                native_session_ref=previous.native_session_ref,
+            ))
+            created = await session.get(RunRow, run_id)
+            assert created is not None
+            return _run_from_row(created)
+
+    async def get_tool_call(self, session_id: str, call_id: str) -> ToolCallRecord | None:
+        async with AsyncSession(self.engine) as session:
+            row = await session.get(ToolCallRow, (session_id, call_id))
+            return _tool_call_from_row(row) if row is not None else None
+
+    async def begin_tool_execution(self, call: ToolCall, execution_token: str) -> ToolResult | None:
+        async with AsyncSession(self.engine) as session, session.begin():
+            run = await session.get(RunRow, call.turn_id)
+            if run is None or run.execution_token != execution_token:
+                raise HarnessError("FENCED", "stale execution", 409)
+            row = await session.get(ToolCallRow, (call.session_id, call.id))
+            if row is not None and row.status == "SUCCEEDED":
+                return _tool_call_from_row(row).result
+            if row is not None and row.status == "DISPATCHED" and call.mutating:
+                raise HarnessError("EXECUTION_UNKNOWN", "tool outcome is unknown", 409)
+            if row is None:
+                row = ToolCallRow(
+                    session_id=call.session_id,
+                    id=call.id,
+                    turn_id=call.turn_id,
+                    name=call.name,
+                    input_json=call.input,
+                    idempotency_key=call.idempotency_key,
+                    mutating=call.mutating,
+                    status="DISPATCHED",
+                    generation=run.generation,
+                    execution_token=execution_token,
+                )
+                session.add(row)
+            else:
+                row.status = "DISPATCHED"
+                row.execution_token = execution_token
+                row.generation = run.generation
+            return None
+
+    async def commit_tool_result(self, call: ToolCall, result: ToolResult, execution_token: str) -> None:
+        async with AsyncSession(self.engine) as session, session.begin():
+            run = await session.get(RunRow, call.turn_id)
+            row = await session.get(ToolCallRow, (call.session_id, call.id))
+            if run is None or run.execution_token != execution_token:
+                raise HarnessError("FENCED", "stale execution", 409)
+            if row is None:
+                raise HarnessError("NOT_FOUND", "ToolCall not found", 404)
+            row.status = "SUCCEEDED"
+            row.result_json = {"content": result.content, "is_error": result.is_error}
+            row.execution_token = execution_token
+
+    async def mark_tool_unknown(self, call: ToolCall, execution_token: str) -> None:
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(ToolCallRow, (call.session_id, call.id))
+            if row is None:
+                raise HarnessError("NOT_FOUND", "ToolCall not found", 404)
+            row.status = "UNKNOWN"
+            row.execution_token = execution_token
+
+    async def acquire_workspace_lease(
+        self, user_id: str, workspace_id: str, pvc_name: str, workspace_path: str,
+        generation: int, execution_token: str,
+    ) -> WorkspaceLease:
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(WorkspaceLeaseRow, (user_id, workspace_id))
+            if row is None:
+                row = WorkspaceLeaseRow(
+                    user_id=user_id, workspace_id=workspace_id, pvc_name=pvc_name,
+                    generation=generation, execution_token=execution_token,
+                )
+                session.add(row)
+            else:
+                row.pvc_name = pvc_name
+                row.generation = generation
+                row.execution_token = execution_token
+            return WorkspaceLease(user_id, workspace_id, pvc_name, generation, execution_token, workspace_path)
+
+    async def renew_workspace_lease(self, lease: WorkspaceLease, execution_token: str) -> WorkspaceLease:
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(WorkspaceLeaseRow, (lease.user_id, lease.workspace_id))
+            if row is None or row.generation != lease.generation:
+                raise HarnessError("FENCED", "stale workspace lease", 409)
+            row.execution_token = execution_token
+            return WorkspaceLease(
+                lease.user_id, lease.workspace_id, row.pvc_name,
+                row.generation, execution_token, lease.workspace_path,
+            )
+
+    async def release_workspace_lease(self, lease: WorkspaceLease) -> None:
+        async with AsyncSession(self.engine) as session, session.begin():
+            row = await session.get(WorkspaceLeaseRow, (lease.user_id, lease.workspace_id))
+            if row is not None:
+                if row.execution_token != lease.execution_token:
+                    raise HarnessError("FENCED", "stale workspace lease", 409)
+                await session.delete(row)
 
     async def create_execution_session(
         self,
@@ -364,6 +681,12 @@ class SQLiteStore(StateStore):
     ) -> None:
         await self._verify_fencing()
         async with AsyncSession(self.engine) as session, session.begin():
+            existing = await session.get(CredentialLeaseRow, lease_id)
+            if existing is not None:
+                existing.revoked = 0
+                existing.expires_at = expires_at
+                existing.endpoint = endpoint
+                return
             row = CredentialLeaseRow(
                 id=lease_id,
                 provider_ref=provider_ref,
@@ -405,17 +728,7 @@ class SQLiteStore(StateStore):
             rows = await session.scalars(
                 select(RunRow).where(RunRow.status.in_(statuses))
             )
-            return [
-                Run(
-                    row.id,
-                    row.thread_id,
-                    row.status,
-                    row.request_hash,
-                    row.error_code,
-                    row.started_at.replace(tzinfo=UTC) if row.started_at and row.started_at.tzinfo is None else row.started_at
-                )
-                for row in rows
-            ]
+            return [_run_from_row(row) for row in rows]
 
     async def create_interrupt(
         self,

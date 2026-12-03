@@ -10,8 +10,9 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: mock
-        image: agui-harness-runner:local
+        image: agui-harness-harness:local
         command: ["python", "-m", "agui_harness.testing.mock_upstream"]
+        env: [{name: MOCK_POST_TOOL_DELAY_SECONDS, value: "5"}]
         ports: [{containerPort: 8000}]
         readinessProbe: {httpGet: {path: /healthz, port: 8000}}
 ---
@@ -30,7 +31,6 @@ spec:
   policyTypes: [Ingress]
   ingress:
   - from:
-    - podSelector: {matchLabels: {app: agui-harness-runner}}
     - podSelector: {matchLabels: {app: agui-harness-control}}
     - podSelector: {matchLabels: {app: agui-harness-worker}}
     ports: [{port: 8000}]

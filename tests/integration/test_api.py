@@ -9,6 +9,16 @@ def test_cross_user_thread_is_forbidden(client):
     assert response.status_code == 403
 
 
+def test_codex_engine_is_available(client):
+    payload = run_payload()
+    payload["threadId"] = "supported-codex"
+    payload["runId"] = "supported-codex-run"
+    payload["forwardedProps"]["engine"] = "codex"
+    response = client.post("/v1/agui/runs", headers={"X-User-ID": "alice"}, json=payload)
+    assert response.status_code == 200
+    assert '"type":"RUN_FINISHED"' in response.text
+
+
 def test_run_stream(client):
     response = client.post("/v1/agui/runs", headers={"X-User-ID": "alice"}, json=run_payload())
     assert response.status_code == 200
@@ -127,7 +137,11 @@ def test_production_factory_wiring():
     # Test that validation works
     try:
         # Test with valid settings
-        settings = Settings(litellm_master_key="test-key")
+        settings = Settings(
+            litellm_master_key="test-key",
+            database_url="postgresql+psycopg://localhost/test",
+            always_on_enabled=True,
+        )
         from agui_harness.core.bootstrap import build_services
         build_services(settings)
     except NotImplementedError:
