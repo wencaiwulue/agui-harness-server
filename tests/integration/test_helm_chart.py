@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -61,6 +62,22 @@ def test_default_profile_uses_native_postgres_temporal_and_sandbox(default_chart
     assert not any("sqlite" in env.get("value", "") for env in container["env"] if isinstance(env.get("value"), str))
     assert "mock-master" not in raw
     assert "change-me" not in raw
+
+
+def test_default_profile_configures_claude_and_codex_models(default_chart):
+    _, documents = default_chart
+    deployments = by_kind(documents, "Deployment")
+    for component in ("agui-harness-control", "agui-harness-worker"):
+        deployment = next(
+            doc for doc in deployments
+            if doc["metadata"]["labels"].get("app") == component
+        )
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        models = json.loads(env_value(container, "AH_ENGINE_MODELS")["value"])
+        assert models == {
+            "claude_code": ["claude-default"],
+            "codex": ["codex-default"],
+        }
 
 
 def test_default_profile_uses_published_native_ghcr_images(default_chart):

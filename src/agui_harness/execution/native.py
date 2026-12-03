@@ -14,8 +14,8 @@ from agui_harness.domain import (
     TurnKind,
     WorkspaceLease,
 )
+from agui_harness.harness.factory import HarnessFactory
 from agui_harness.harness.lazy_sandbox import LazySandbox
-from agui_harness.harness.native_claude import NativeClaudeDriver
 from agui_harness.session.postgres import PostgresSessionStore
 from agui_harness.tools.executor import ToolExecutor
 
@@ -23,10 +23,11 @@ from agui_harness.tools.executor import ToolExecutor
 class NativeExecutionBackend:
     """Run native Harnesses in Workers and provision Sandbox only for tools."""
 
-    def __init__(self, database_url: str, sandbox_provider, *, driver_factory=NativeClaudeDriver, store=None) -> None:
+    def __init__(self, database_url: str, sandbox_provider, *, driver_factory=None, store=None) -> None:
         self.database_url = database_url
         self.sandbox_provider = sandbox_provider
         self.driver_factory = driver_factory
+        self.harness_factory = HarnessFactory(database_url, sandbox_provider)
         self.drivers: dict[str, Any] = {}
         self.store = store
 
@@ -62,7 +63,12 @@ class NativeExecutionBackend:
             def store_factory(project_key: str) -> PostgresSessionStore:
                 return PostgresSessionStore(self.database_url, spec.user_id, project_key)
 
-            self.drivers[thread_id] = self.driver_factory(spec, store_factory, sandbox)
+            if self.driver_factory is None:
+                self.drivers[thread_id] = self.harness_factory.create_for_spec(
+                    spec, store_factory, sandbox,
+                )
+            else:
+                self.drivers[thread_id] = self.driver_factory(spec, store_factory, sandbox)
         return self.drivers[thread_id]
 
     def native_session_for(self, thread_id: str) -> str | None:
