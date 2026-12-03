@@ -27,7 +27,7 @@ helm lint charts/agui-harness-server
 - Native Claude Harness Worker: `ghcr.io/wencaiwulue/harness-server-harness`
 - Credential-free Sandbox: `ghcr.io/wencaiwulue/harness-server-sandbox`
 
-Stable releases publish both version forms and `latest`; prereleases do not move `latest`. The Chart pins `0.1.0` rather than `latest`. Helm E2E overrides these defaults to local kind images.
+Stable releases publish both version forms and `latest`; prereleases do not move `latest`. The Chart pins `0.1.1` rather than `latest`. Helm E2E overrides these defaults to local kind images.
 
 After the publishing workflow is merged, a maintainer can backfill the first release:
 
@@ -162,9 +162,9 @@ Re-running `helm upgrade` is supported. Database and namespace bootstrap jobs ar
 
 | Value | Default | Purpose |
 |---|---|---|
-| `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.1.0` | API image and registry |
-| `images.harness.*` | `ghcr.io/wencaiwulue/harness-server-harness:0.1.0` | Native Claude Harness Worker image |
-| `images.sandbox.*` | `ghcr.io/wencaiwulue/harness-server-sandbox:0.1.0` | Credential-free Sandbox image |
+| `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.1.1` | API image and registry |
+| `images.harness.*` | `ghcr.io/wencaiwulue/harness-server-harness:0.1.1` | Native Claude Harness Worker image |
+| `images.sandbox.*` | `ghcr.io/wencaiwulue/harness-server-sandbox:0.1.1` | Credential-free Sandbox image |
 | `control.replicaCount` | `1` | API replicas |
 | `worker.enabled` | `false` | Temporal Session Worker |
 | `alwaysOn.enabled` | `false` | Temporal-backed execution |

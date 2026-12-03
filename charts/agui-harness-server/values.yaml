@@ -6,17 +6,17 @@ images:
   control:
     registry: ghcr.io
     repository: wencaiwulue/harness-server-control
-    tag: 0.1.0
+    tag: 0.1.1
     pullPolicy: IfNotPresent
   harness:
     registry: ghcr.io
     repository: wencaiwulue/harness-server-harness
-    tag: 0.1.0
+    tag: 0.1.1
     pullPolicy: IfNotPresent
   sandbox:
     registry: ghcr.io
     repository: wencaiwulue/harness-server-sandbox
-    tag: 0.1.0
+    tag: 0.1.1
     pullPolicy: IfNotPresent
   postgresBootstrap:
     registry: docker.io
