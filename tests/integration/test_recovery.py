@@ -249,19 +249,17 @@ async def test_background_task_lifecycle(recovery, store, settings):
 async def test_bootstrap_creates_real_services(settings):
     from agui_harness.core.bootstrap import build_services
     from agui_harness.core.recovery import RecoveryService
-    from agui_harness.execution.native import NativeExecutionBackend
+    from agui_harness.execution.kubernetes_gvisor import KubernetesGVisorBackend
 
     settings.litellm_master_key = "test-key"
-    settings.database_url = "postgresql+psycopg://localhost/test"
-    settings.always_on_enabled = True
     runs, approvals, recovery = build_services(settings)
 
     assert recovery is not None
     assert isinstance(recovery, RecoveryService)
     assert runs.execution is not None
-    assert isinstance(runs.execution, NativeExecutionBackend)
+    assert isinstance(runs.execution, KubernetesGVisorBackend)
     assert approvals.execution is not None
-    assert isinstance(approvals.execution, NativeExecutionBackend)
+    assert isinstance(approvals.execution, KubernetesGVisorBackend)
 
 
 def test_fresh_database_migration_before_reconciliation():
@@ -273,9 +271,8 @@ def test_fresh_database_migration_before_reconciliation():
 
     # Create a minimal in-memory fresh database
     settings = Settings(
-        database_url="postgresql+psycopg://localhost/test",
+        database_url="sqlite+aiosqlite:///:memory:",
         litellm_master_key="test-master-key",
-        always_on_enabled=True,
         execution_deadline_check_interval_seconds=60
     )
 
@@ -288,11 +285,6 @@ def test_fresh_database_migration_before_reconciliation():
 
     # Actually run migrate first to simulate lifespan ordering
     async def test_ordering():
-        from unittest.mock import AsyncMock
-
-        runs.store.migrate = AsyncMock()
-        recovery.reconcile = AsyncMock()
-        recovery.stop_background_tasks = AsyncMock()
         await runs.store.migrate()  # First: schema migration
         await recovery.reconcile()   # Only after migration: reconciliation
         await recovery.stop_background_tasks()

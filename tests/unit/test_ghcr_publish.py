@@ -47,8 +47,7 @@ def test_matrix_permissions_assets_and_multiarch_build():
         for item in job["strategy"]["matrix"]["include"]
     } == {
         ("control", "deploy/control-plane.Dockerfile", "ghcr.io/wencaiwulue/harness-server-control"),
-        ("harness", "deploy/harness.Dockerfile", "ghcr.io/wencaiwulue/harness-server-harness"),
-        ("sandbox", "deploy/sandbox.Dockerfile", "ghcr.io/wencaiwulue/harness-server-sandbox"),
+        ("runner", "deploy/runner.Dockerfile", "ghcr.io/wencaiwulue/harness-server-runner"),
     }
     assets = get_step(workflow, "Prepare offline build assets")["run"]
     tool = '"$GITHUB_WORKSPACE/publishing-tools/scripts/prepare-build-assets.py"'
@@ -78,9 +77,8 @@ def test_release_tags_oci_revision_and_post_push_smoke():
     assert "grep -q 'linux/amd64'" in smoke
     assert "grep -q 'linux/arm64'" in smoke
     assert "import agui_harness.api.app" in smoke
-    assert "import agui_harness.temporal.worker" in smoke
-    assert "import agui_harness.sandbox.app" in smoke
-    assert '--entrypoint codex' not in smoke
+    assert "import agui_harness.runner.app" in smoke
+    assert '--entrypoint codex "$image" --version' in smoke
 
 
 def test_backfill_uses_publishing_tools_from_workflow_commit():

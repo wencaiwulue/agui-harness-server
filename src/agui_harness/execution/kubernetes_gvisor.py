@@ -39,7 +39,6 @@ class KubernetesGVisorBackend:
     """Execution backend that runs sessions in gVisor-secured Kubernetes Pods."""
 
     DEFAULT_IMAGE = "agui-harness-runner:local"
-    POD_PREFIX = "runner"
     DEFAULT_CPU_REQUEST = "100m"
     DEFAULT_CPU_LIMIT = "500m"
     DEFAULT_MEMORY_REQUEST = "128Mi"
@@ -253,7 +252,7 @@ class KubernetesGVisorBackend:
             raise ValueError("SessionSpec must have a valid lease")
 
         session_id = f"session-{secrets.token_hex(8)}"
-        pod_name = f"{self.POD_PREFIX}-{_dns_label(spec.thread_id, 40)}-{secrets.token_hex(4)}"
+        pod_name = f"runner-{_dns_label(spec.thread_id, 40)}-{secrets.token_hex(4)}"
         secret_name = f"{pod_name}-credentials"
 
         # Generate tokens

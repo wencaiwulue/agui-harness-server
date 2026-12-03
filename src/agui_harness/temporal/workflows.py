@@ -52,9 +52,6 @@ class AgentThreadWorkflow:
         self._event_queue: list[dict] = []
         self._last_status: str | None = None
         self._processed_count: int = 0
-        self._session_id: str | None = None
-        self._generation: int = 1
-        self._pending_interrupt_ids: list[str] = []
         # Track pending followups: list of (target_time, original_event)
         self._pending_followups: list[tuple[datetime, dict]] = []
         # Track the currently running activity handle for active cancellation
@@ -63,43 +60,15 @@ class AgentThreadWorkflow:
         # Track whether a cancel is pending (from a cancel event)
         self._cancel_pending: bool = False
 
-    def continue_as_new_if_needed(self) -> bool:
-        """Bound history without carrying events, transcripts, or credentials."""
-        if (
-            self._processed_count < 1000
-            or self._event_queue
-            or self._pending_followups
-            or self._current_activity_handle is not None
-            or self._cancel_activity_handle is not None
-        ):
-            return False
-        workflow.continue_as_new(args=[
-            None,
-            self._session_id,
-            self._generation,
-            self._pending_interrupt_ids,
-        ])
-        return True
-
     @workflow.run
-    async def run(
-        self,
-        first_event: dict | None = None,
-        session_id: str | None = None,
-        generation: int = 1,
-        pending_interrupt_ids: list[str] | None = None,
-    ) -> None:
+    async def run(self, first_event: dict | None = None) -> None:
         """Persistent workflow that processes events from a queue.
 
         Workflow stays alive indefinitely, processing events one at a time.
         Follow-up timers don't block later events from processing.
         Cancel events trigger active cancellation of the current activity.
         """
-        self._session_id = session_id
-        self._generation = generation
-        self._pending_interrupt_ids = pending_interrupt_ids or []
         if first_event is not None:
-            self._session_id = first_event["thread_id"]
             self._event_queue.append(first_event)
 
         while True:
@@ -121,16 +90,6 @@ class AgentThreadWorkflow:
             # Process any queued events
             while self._event_queue:
                 event = self._event_queue.pop(0)
-                if event["event_type"] == "resume":
-                    request = event.get("payload", {}).get("request", {})
-                    self._pending_interrupt_ids = (
-                        [
-                            decision["interrupt_id"]
-                            for decision in request.get("resume", [])
-                        ]
-                        if isinstance(request, dict)
-                        else []
-                    )
 
                 # Handle followup scheduling specially
                 if event["event_type"] == "followup":
@@ -186,12 +145,6 @@ class AgentThreadWorkflow:
                 finally:
                     self._current_activity_handle = None
                 self._processed_count += 1
-                if event["event_type"] in {
-                    "prompt", "followup_due", "cron", "webhook", "resume",
-                }:
-                    self._generation += 1
-                if self._last_status != RunStatus.INTERRUPTED.value:
-                    self._pending_interrupt_ids = []
                 if self._cancel_activity_handle is not None:
                     try:
                         self._last_status = await self._cancel_activity_handle
@@ -200,9 +153,6 @@ class AgentThreadWorkflow:
                     self._processed_count += 1
                     self._cancel_activity_handle = None
                     self._cancel_pending = False
-
-            if self.continue_as_new_if_needed():
-                return
 
             # Wait for something to happen
             # Calculate the timeout based on earliest followup

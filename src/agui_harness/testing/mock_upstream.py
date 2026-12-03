@@ -1,6 +1,4 @@
-import asyncio
 import json
-import os
 import uuid
 from typing import Any
 
@@ -8,18 +6,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 
-def has_tool_result(messages):
+def requires_approval(messages):
     for message in messages:
         if message.get("role") == "tool" or message.get("type") == "function_call_output":
-            return True
+            return False
         content = message.get("content")
         if isinstance(content, list) and any(block.get("type") == "tool_result" for block in content):
-            return True
-    return False
-
-
-def requires_approval(messages):
-    return not has_tool_result(messages) and "approval" in str(messages)
+            return False
+    return "approval" in str(messages)
 
 
 app = FastAPI()
@@ -49,7 +43,7 @@ async def messages(request: Request):
     approval = requires_approval(body.get("messages", []))
     if approval:
         tool_id = f"toolu-{uuid.uuid4().hex}"
-        content = [{"type": "tool_use", "id": tool_id, "name": "mcp__workspace__workspace_write", "input": {"file_path": "LIVE_SMOKE.txt", "content": "ok"}}]
+        content = [{"type": "tool_use", "id": tool_id, "name": "Write", "input": {"file_path": "LIVE_SMOKE.txt", "content": "ok"}}]
         stop_reason = "tool_use"
     else:
         content = [{"type": "text", "text": "ok"}]
@@ -68,8 +62,6 @@ async def messages(request: Request):
         }
 
     async def stream():
-        if has_tool_result(body.get("messages", [])):
-            await asyncio.sleep(float(os.environ.get("MOCK_POST_TOOL_DELAY_SECONDS", "0")))
         yield sse({"type": "message_start", "message": {"id": "msg-1", "type": "message", "model": "mock", "role": "assistant", "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 0}}}, "message_start")
         block = dict(content[0])
         if approval:

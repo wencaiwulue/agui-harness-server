@@ -31,22 +31,6 @@ async def test_run_idempotency_and_event_sequence(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_begin_turn_advances_generation(tmp_path):
-    store = SQLiteStore(f"sqlite+aiosqlite:///{tmp_path}/generations.db")
-    await store.migrate()
-    thread = await store.create_thread("t1", "alice", "w1", Engine.CLAUDE_CODE, None)
-
-    first = await store.begin_turn("r1", thread.id, RunKind.PROMPT, "h1")
-    second = await store.begin_turn("r2", thread.id, RunKind.PROMPT, "h2")
-    replay = await store.begin_turn("r2", thread.id, RunKind.PROMPT, "h2")
-
-    assert first.generation == 1
-    assert second.generation == 2
-    assert replay.generation == 2
-    await store.close()
-
-
-@pytest.mark.asyncio
 async def test_count_active_runs(tmp_path):
     store = SQLiteStore(f"sqlite+aiosqlite:///{tmp_path}/test.db")
     await store.migrate()

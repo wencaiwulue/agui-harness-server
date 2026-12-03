@@ -42,8 +42,7 @@ def test_readmes_document_ghcr_images_architectures_and_backfill():
     for readme in (ENGLISH, CHINESE):
         text = readme.read_text()
         assert "ghcr.io/wencaiwulue/harness-server-control" in text
-        assert "ghcr.io/wencaiwulue/harness-server-harness" in text
-        assert "ghcr.io/wencaiwulue/harness-server-sandbox" in text
+        assert "ghcr.io/wencaiwulue/harness-server-runner" in text
         assert "linux/amd64" in text
         assert "linux/arm64" in text
         assert "gh workflow run docker-publish.yml --repo wencaiwulue/harness-server -f tag=v0.0.1" in text

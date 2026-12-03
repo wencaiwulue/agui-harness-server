@@ -1,4 +1,3 @@
-import json
 import subprocess
 from pathlib import Path
 
@@ -43,7 +42,7 @@ def env_value(container, name):
     return next(env for env in container["env"] if env["name"] == name)
 
 
-def test_default_profile_uses_native_postgres_temporal_and_sandbox(default_chart):
+def test_default_profile_is_single_replica_and_always_on_disabled(default_chart):
     raw, documents = default_chart
     control = next(
         doc for doc in by_kind(documents, "Deployment")
@@ -51,44 +50,30 @@ def test_default_profile_uses_native_postgres_temporal_and_sandbox(default_chart
     )
     assert control["spec"]["replicas"] == 1
     container = control["spec"]["template"]["spec"]["containers"][0]
-    assert env_value(container, "AH_ALWAYS_ON_ENABLED")["value"] == "true"
-    assert env_value(container, "AH_DATABASE_URL")["valueFrom"]["secretKeyRef"]["name"] == "agui-postgres-credentials"
+    assert env_value(container, "AH_ALWAYS_ON_ENABLED")["value"] == "false"
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
-    worker = next(doc for doc in by_kind(documents, "Deployment") if doc["metadata"]["labels"].get("app") == "agui-harness-worker")
-    assert worker["spec"]["replicas"] == 1
-    assert by_kind(documents, "Cluster")[0]["spec"]["instances"] == 2
-    assert not by_kind(documents, "PersistentVolumeClaim")
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    assert not any(doc["metadata"]["labels"].get("app") == "agui-harness-worker" for doc in by_kind(documents, "Deployment"))
+    assert not by_kind(documents, "Cluster")
+    assert len(by_kind(documents, "PersistentVolumeClaim")) == 1
     assert by_kind(documents, "RuntimeClass")[0]["handler"] == "runsc"
-    assert not any("sqlite" in env.get("value", "") for env in container["env"] if isinstance(env.get("value"), str))
     assert "mock-master" not in raw
     assert "change-me" not in raw
+    assert "live-master" not in raw
 
 
-def test_default_profile_configures_claude_and_codex_models(default_chart):
+def test_default_profile_uses_published_ghcr_images(default_chart):
     _, documents = default_chart
-    deployments = by_kind(documents, "Deployment")
-    for component in ("agui-harness-control", "agui-harness-worker"):
-        deployment = next(
-            doc for doc in deployments
-            if doc["metadata"]["labels"].get("app") == component
-        )
-        container = deployment["spec"]["template"]["spec"]["containers"][0]
-        models = json.loads(env_value(container, "AH_ENGINE_MODELS")["value"])
-        assert models == {
-            "claude_code": ["claude-default"],
-            "codex": ["codex-default"],
-        }
-
-
-def test_default_profile_uses_published_native_ghcr_images(default_chart):
-    _, documents = default_chart
-    deployments = by_kind(documents, "Deployment")
-    control = next(doc for doc in deployments if doc["metadata"]["labels"].get("app") == "agui-harness-control")
-    worker = next(doc for doc in deployments if doc["metadata"]["labels"].get("app") == "agui-harness-worker")
+    control = next(
+        doc for doc in by_kind(documents, "Deployment")
+        if doc["metadata"]["labels"].get("app") == "agui-harness-control"
+    )
     container = control["spec"]["template"]["spec"]["containers"][0]
-    assert container["image"] == "ghcr.io/wencaiwulue/harness-server-control:0.1.0"
-    assert env_value(container, "AH_SANDBOX_IMAGE")["value"] == "ghcr.io/wencaiwulue/harness-server-sandbox:0.1.0"
-    assert worker["spec"]["template"]["spec"]["containers"][0]["image"] == "ghcr.io/wencaiwulue/harness-server-harness:0.1.0"
+    assert container["image"] == "ghcr.io/wencaiwulue/harness-server-control:0.0.2"
+    assert env_value(container, "AH_RUNNER_IMAGE")["value"] == (
+        "ghcr.io/wencaiwulue/harness-server-runner:0.0.2"
+    )
 
 
 def test_ha_profile_has_synchronous_database_and_two_replicas(ha_chart):
@@ -111,6 +96,7 @@ def test_ha_profile_has_synchronous_database_and_two_replicas(ha_chart):
     assert not by_kind(documents, "Secret")
     assert "mock-master" not in raw
     assert "change-me" not in raw
+    assert "live-master" not in raw
     jobs = by_kind(documents, "Job")
     namespace_job = next(job for job in jobs if "temporal-namespace" in job["metadata"]["name"])
     pod_labels = namespace_job["spec"]["template"]["metadata"]["labels"]
@@ -122,35 +108,12 @@ def test_ha_profile_has_synchronous_database_and_two_replicas(ha_chart):
     assert not any("pre-install" in doc.get("metadata", {}).get("annotations", {}).get("helm.sh/hook", "") for doc in documents)
 
 
-def test_temporal_namespace_bootstrap_is_retried_on_install_and_upgrade(ha_chart):
-    _, documents = ha_chart
-    job = next(
-        job for job in by_kind(documents, "Job")
-        if job["metadata"]["name"].endswith("temporal-namespace")
-    )
-    annotations = job["metadata"]["annotations"]
-    assert annotations["helm.sh/hook"] == "post-install,post-upgrade"
-    assert annotations["helm.sh/hook-weight"] == "30"
-    schema_job = next(
-        job for job in by_kind(documents, "Job")
-        if job["metadata"]["name"].endswith("temporal-schema")
-    )
-    assert int(annotations["helm.sh/hook-weight"]) > int(schema_job["metadata"]["annotations"]["helm.sh/hook-weight"])
-    assert "before-hook-creation" in annotations["helm.sh/hook-delete-policy"]
-    assert job["spec"]["backoffLimit"] == 20
-    assert job["spec"]["activeDeadlineSeconds"] == 900
-
-
-def test_default_deny_and_scoped_native_network_policies(ha_chart):
+def test_default_deny_and_scoped_network_policies(ha_chart):
     _, documents = ha_chart
     policies = by_kind(documents, "NetworkPolicy")
     assert any(doc["spec"]["podSelector"] == {} for doc in policies)
-    sandbox = next(doc for doc in policies if doc["spec"]["podSelector"].get("matchLabels", {}).get("app") == "agui-harness-sandbox")
-    assert sandbox["spec"]["ingress"] == [{
-        "from": [{"podSelector": {"matchLabels": {"app": "agui-harness-worker"}}}],
-        "ports": [{"port": 8080, "protocol": "TCP"}],
-    }]
-    assert sandbox["spec"].get("egress", []) == []
+    runner = next(doc for doc in policies if doc["spec"]["podSelector"].get("matchLabels", {}).get("app") == "agui-harness-runner")
+    assert runner["spec"]["ingress"][0]["ports"] == [{"port": 8080, "protocol": "TCP"}]
     worker = next(doc for doc in policies if doc["spec"]["podSelector"].get("matchLabels", {}).get("app") == "agui-harness-worker")
     assert any(rule.get("ports") == [{"port": 8080, "protocol": "TCP"}] for rule in worker["spec"]["egress"])
     for policy in policies:
@@ -164,31 +127,25 @@ def test_china_profile_changes_public_dependencies_only(china_chart):
     assert "docker.m.daocloud.io/temporalio/admin-tools" in raw
     assert "docker.m.daocloud.io/library/postgres:16-alpine" in raw
     assert "ghcr.m.daocloud.io/cloudnative-pg/postgresql:18.7-system-trixie" in raw
-    assert 'image: "ghcr.io/wencaiwulue/harness-server-control:0.1.0"' in raw
-    assert 'image: "ghcr.io/wencaiwulue/harness-server-harness:0.1.0"' in raw
-    assert "ghcr.io/wencaiwulue/harness-server-sandbox:0.1.0" in raw
+    assert 'image: "ghcr.io/wencaiwulue/harness-server-control:0.0.2"' in raw
+    assert 'image: "ghcr.io/wencaiwulue/harness-server-runner:0.0.2"' in raw
 
 
 def test_private_registry_and_pull_secrets_are_configurable():
     _, documents = helm_template(settings=(
         "images.control.registry=registry.cn-hangzhou.aliyuncs.com/example",
-        "images.harness.registry=registry.cn-hangzhou.aliyuncs.com/example",
-        "images.sandbox.registry=registry.cn-hangzhou.aliyuncs.com/example",
+        "images.runner.registry=registry.cn-hangzhou.aliyuncs.com/example",
         "imagePullSecrets[0].name=registry-credentials",
     ))
-    deployments = by_kind(documents, "Deployment")
-    control = next(doc for doc in deployments if doc["metadata"]["labels"].get("app") == "agui-harness-control")
-    worker = next(doc for doc in deployments if doc["metadata"]["labels"].get("app") == "agui-harness-worker")
+    control = next(doc for doc in by_kind(documents, "Deployment") if doc["metadata"]["labels"].get("app") == "agui-harness-control")
     pod = control["spec"]["template"]["spec"]
     assert pod["imagePullSecrets"] == [{"name": "registry-credentials"}]
     assert pod["containers"][0]["image"] == (
-        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-control:0.1.0"
+        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-control:0.0.2"
     )
-    assert env_value(pod["containers"][0], "AH_SANDBOX_IMAGE")["value"] == (
-        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-sandbox:0.1.0"
-    )
-    assert worker["spec"]["template"]["spec"]["containers"][0]["image"] == (
-        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-harness:0.1.0"
+    runner_env = env_value(pod["containers"][0], "AH_RUNNER_IMAGE")
+    assert runner_env["value"] == (
+        "registry.cn-hangzhou.aliyuncs.com/example/wencaiwulue/harness-server-runner:0.0.2"
     )
 
 
@@ -201,7 +158,7 @@ def test_explicit_workspace_users_create_only_requested_pvcs():
 
 
 @pytest.mark.parametrize("settings", [
-    ("database.type=sqlite",),
+    ("alwaysOn.enabled=true", "worker.enabled=true"),
     ("workspaces.users[0]=invalid_user",),
 ])
 def test_invalid_values_fail_schema_validation(settings):
@@ -216,8 +173,7 @@ def test_invalid_values_fail_schema_validation(settings):
 def test_chart_readme_documents_ghcr_and_public_package_setup():
     text = (CHART / "README.md").read_text()
     assert "ghcr.io/wencaiwulue/harness-server-control" in text
-    assert "ghcr.io/wencaiwulue/harness-server-harness" in text
-    assert "ghcr.io/wencaiwulue/harness-server-sandbox" in text
+    assert "ghcr.io/wencaiwulue/harness-server-runner" in text
     assert "gh workflow run docker-publish.yml --repo wencaiwulue/harness-server -f tag=v0.0.1" in text
     assert "Package settings" in text
     assert "private by default" in text

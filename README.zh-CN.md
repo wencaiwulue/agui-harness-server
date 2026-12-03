@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-本服务使用 FastAPI，通过统一的 AG-UI-over-SSE API 暴露 Claude Code 和 Codex。它提供按租户隔离的 thread 和 run、持久化事件历史、幂等执行，以及 AG-UI interrupt/resume 审批。Harness 进程运行在 Temporal Worker 中，工作区工具运行在按需创建的 gVisor Sandbox Pod 中。PostgreSQL 保存持久化恢复状态，上游凭据只存在于 LiteLLM。
+本服务使用 FastAPI，通过统一的 AG-UI-over-SSE API 暴露 Claude Code 和 Codex。它提供按租户隔离的 thread 和 run、持久化事件历史、幂等执行，以及 AG-UI interrupt/resume 审批。真实 Harness 进程运行在短期存在的 gVisor Pod 中，并使用 LiteLLM 分配的受限 Virtual Key，而不是直接使用上游密钥。
 
 ## 环境要求
 
@@ -36,7 +36,7 @@ pip install -e ".[dev]"
 | `AH_LITELLM_BASE_URL` | `http://litellm:4000` | 凭据代理和模型网关 |
 | `AH_LITELLM_MASTER_KEY` | 必填 | 仅供控制面使用 |
 | `AH_K8S_NAMESPACE` | `default` | Runner 资源所在 namespace |
-| `AH_SANDBOX_IMAGE` | `agui-harness-sandbox:local` | 按需 Sandbox 镜像 |
+| `AH_RUNNER_IMAGE` | `agui-harness-runner:local` | Runner 镜像 |
 | `AH_PVC_PREFIX` | `ah` | 每用户 PVC 名称前缀 |
 | `AH_ENGINE_MODELS` | `{"claude_code": [], "codex": []}` | 可选的按引擎模型允许列表 |
 | `AH_ALWAYS_ON_ENABLED` | `false` | 启用基于 Temporal 的 Always-On 模式 |
@@ -54,7 +54,7 @@ pip install -e ".[dev]"
 
 ## 启动控制面
 
-API 进程负责校验请求、提交 inbox 事件、分发 Temporal 工作和重放 SSE；Temporal Worker 负责 Harness 执行。审批恢复会重建持久化状态并签发新凭证，不依赖创建审批的原 Worker。
+必须且只能使用一个 Uvicorn worker。内存中的执行会话归属和进程内启动锁不能安全地跨 worker 或副本共享。
 
 ```bash
 export AH_LITELLM_MASTER_KEY="development-key"
@@ -122,11 +122,10 @@ curl -X POST http://localhost:8000/v1/threads/thread-1/runs/run-1/cancel \
 
 | 组件 | 镜像 |
 |---|---|
-| 控制面 API | `ghcr.io/wencaiwulue/harness-server-control` |
-| Temporal Worker 与 Harness | `ghcr.io/wencaiwulue/harness-server-harness` |
-| 按需 gVisor Sandbox | `ghcr.io/wencaiwulue/harness-server-sandbox` |
+| 控制面与 Temporal Worker | `ghcr.io/wencaiwulue/harness-server-control` |
+| 临时 Harness Runner | `ghcr.io/wencaiwulue/harness-server-runner` |
 
-三个镜像均支持 `linux/amd64` 和 `linux/arm64`。稳定版本同时发布 `0.1.0` 和 `v0.1.0` 形式的标签并更新 `latest`；预发布版本不会更新 `latest`。生产环境应固定明确版本，不要依赖 `latest`。
+两个镜像均支持 `linux/amd64` 和 `linux/arm64`。稳定版本同时发布 `0.0.2` 和 `v0.0.2` 形式的标签并更新 `latest`；预发布版本不会更新 `latest`。生产环境应固定明确版本，不要依赖 `latest`。
 
 工作流进入默认分支后，维护者可以补发已有版本，无需移动其 tag：
 
@@ -398,29 +397,28 @@ export AH_TEST_RECOVERY_TIMEOUT="60"
 
 - 所有 thread、event、workspace、approval 和执行查询均按配置的用户 Header 授权。未经可信身份网关保护，不应将该 Header 直接暴露给不可信客户端。
 - 不接受通过 `forwardedProps` 传入任意 cwd、MCP、模型、网络或沙箱配置。
-- Sandbox Pod 不挂载 ServiceAccount Token，使用只读根文件系统，移除全部 capabilities，启用 seccomp 和资源限额，并且只挂载该用户的 PVC。
-- NetworkPolicy 默认拒绝。Sandbox 只接受来自 Temporal Worker Pod 的工具流量，且不获得上游凭证或默认上游网络访问。
-- 上游密钥只保留在 LiteLLM。受限 Virtual Key 只签发给 Harness；上游 Key、Virtual Key、Runner Token 和 ServiceAccount Token 都不会进入 Sandbox。凭证不会写入 Temporal 载荷、AG-UI 事件、PostgreSQL 明文字段或应用日志。
+- Runner Pod 不挂载 ServiceAccount Token，使用只读根文件系统，移除全部 capabilities，启用 seccomp 和资源限额，并且只挂载该用户的 PVC。
+- NetworkPolicy 默认拒绝。Runner 只能访问控制面、LiteLLM 和 DNS。控制面访问 Kubernetes API 的出站流量仅限私有 CIDR 上的 API 端口。
+- 上游密钥只保留在 LiteLLM。Run 级 Virtual Key 和 Runner Token 不会持久化到 SQLite、事件或应用日志中。
 - 相同 `runId` 和规范化请求哈希会重放已存事件；不同请求体会被拒绝。存在未处理 interrupt 时，普通新 prompt 会被阻止，必须在一个 resume 中解决全部 interrupt。
 
 ## kind + gVisor 验证
 
-准备离线 Python 镜像资产并构建三个镜像：
+准备离线镜像资产并构建两个镜像：
 
 ```bash
 .venv/bin/python scripts/prepare-build-assets.py
 docker build -f deploy/control-plane.Dockerfile -t agui-harness-control:local .
-docker build -f deploy/harness.Dockerfile -t agui-harness-harness:local .
-docker build -f deploy/sandbox.Dockerfile -t agui-harness-sandbox:local .
+docker build -f deploy/runner.Dockerfile -t agui-harness-runner:local .
 ```
 
 运行完整 kind 测试：
 
 ```bash
-scripts/helm_e2e.sh
+scripts/kind_e2e.sh
 ```
 
-脚本会安装 runsc、其 containerd shim 和 `gvisor-bin`，创建集群、加载镜像，并等待 PostgreSQL、Temporal、API、Worker、LiteLLM 和 mock upstream Ready。Claude 和 Codex 都会先进入审批，再替换 Worker，通过替换后的 Worker 恢复，并验证 gVisor Sandbox 的凭证与网络边界。
+脚本会安装 runsc、其 containerd shim 和 `gvisor-bin`，创建集群、加载镜像，等待控制面与 mock upstream Ready，验证 Runner 到 LiteLLM 的真实连接，并运行两种引擎的审批流程。
 
 常用选项：
 
@@ -428,10 +426,16 @@ scripts/helm_e2e.sh
 # Reuse prebuilt images and a cached tarball; preserve the cluster and namespace.
 KEEP_KIND=1 SKIP_IMAGE_BUILD=1 \
 GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zst" \
-  scripts/helm_e2e.sh
+  scripts/kind_e2e.sh
 ```
 
-`GVISOR_URL` 可覆盖下载地址。`KEEP_KIND=1` 会保留集群、namespace、kubeconfig 和运行时资产以便调试；否则退出时全部删除。当 kind 节点无法解析公开镜像仓库时，`E2E_MIRROR=1` 会在宿主机拉取 mirror 依赖并预加载；`CNPG_IMAGE`、`NPM_REGISTRY` 和镜像构建变量可用于显式覆盖。
+`GVISOR_URL` 可覆盖下载地址。`KEEP_KIND=1` 会保留集群、namespace、kubeconfig 和运行时资产以便调试；否则退出时全部删除。
+
+在此工作树中已验证：
+- 190 项 fake-driven 测试通过。
+- 干净的 kind + gVisor smoke 对 `claude_code` 和 `codex` 均通过，包括审批恢复，并在审查修复后再次通过。
+- Claude live smoke 返回 `{"engine": "claude_code", "threadId": "live-54bea2b2-b2ed-40a7-9f4e-9c58574a4a24", "status": "ok"}`。
+- Codex live smoke 返回 `{"engine": "codex", "threadId": "live-ba1fb0b2-97f0-4532-8fb7-7c159f0edb8b", "status": "ok"}`。
 
 ## 真实上游 smoke
 
@@ -457,15 +461,15 @@ GVISOR_TARBALL="$HOME/Downloads/gvisor-aarch64.tar.zst" \
 
 通过时输出 `{"engine": "...", "threadId": "...", "status": "ok"}`，验证工具结果和事件重放，检查文件内容恰好为 `ok`，然后删除该文件。
 
-集群验证使用 mock upstream，不代表真实上游兼容性。发布前必须在已授权路由上分别运行两种引擎的 live smoke。仓库中不保存任何凭据值。
+真实验证使用现有 Claude Code 兼容的 `ANTHROPIC_AUTH_TOKEN` 配置、Ark `kimi-k3-1-pro-261024` 模型、真实 LiteLLM 代理和临时 PostgreSQL 实例。它验证真实上游流式传输以及工具/审批兼容性，但不代表 DeepSeek 或 Bailian 专属认证。仓库中不保存任何凭据值。
 
 ## 恢复语义
 
-- PostgreSQL 在关闭 Harness 并撤销凭证租约前，原子提交原生 Session 引用、ToolCall、待处理审批、公开事件和 `INTERRUPTED` 状态。
-- 任意替换 Worker 都能重建 Session、签发新的受限凭证、幂等执行已批准工具、提交结果并启动新的原生 continuation，无需旧 SDK Future 或进程内 driver。
-- 已提交工具结果直接复用，不会重复执行。变更型 ToolCall 的 dispatch 结果不确定时返回 `EXECUTION_UNKNOWN`，绝不自动重放。
-- 没有持久化原生 checkpoint 的活跃 Turn 会安全失败，不猜测副作用是否发生。
-- 已完成 Run 及其事件历史仍可重放。Workflow 历史续接只携带稳定 ID、generation 和待处理 interrupt ID，不包含 transcript 或凭证。
+- 启动时先运行数据库迁移，再执行恢复。
+- 上一个控制面进程遗留的 queued/running 工作会标记为 `EXECUTION_LOST` 失败，绝不会自动重放。
+- 上一个进程遗留的未处理 interrupt 会失效。审批决定后的执行不会被假定已经成功。
+- Pod 丢失和审批期间进程丢失不可恢复。此类请求返回 execution-lost/unknown 错误，而不是重建审批快照。
+- 已完成 Run 及其事件历史仍可重放。
 - 审批和执行截止时间只清理受影响 thread 的会话与租约。
 
 ## 测试与静态检查
@@ -497,4 +501,4 @@ HA 部署静态测试无需真实集群即可验证清单配置：
 - 所有 Secret 均通过引用使用，而不是内联。
 - agui-harness-worker 和控制面具有正确配置。
 
-提交修改前运行 Ruff 和 mypy。真实上游兼容性必须通过上述 live smoke 单独验证，fake-driven 测试和 mock-upstream 集群测试不能替代它。
+Ruff 和 mypy 当前会报告既有及新发现的风格/类型债务，不宣称它们已经通过。发布前必须通过上述 live smoke 命令验证真实上游兼容性。

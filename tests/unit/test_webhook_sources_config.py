@@ -98,8 +98,6 @@ def test_create_app_production_mode_parses_env(monkeypatch):
     }
     monkeypatch.setenv("AH_WEBHOOK_SOURCES", json.dumps(valid_config))
     monkeypatch.setenv("AH_LITELLM_MASTER_KEY", "test-key")  # Avoid validation error
-    monkeypatch.setenv("AH_DATABASE_URL", "postgresql+psycopg://localhost/test")
-    monkeypatch.setenv("AH_ALWAYS_ON_ENABLED", "true")
     # Production mode: do not pass runs/approvals/recovery - let create_app build them
     app = create_app(
         webhook_sources=None  # Explicitly None to use settings
@@ -112,8 +110,6 @@ def test_create_app_production_mode_parses_env(monkeypatch):
 
 def test_create_app_defaults_to_empty(monkeypatch):
     monkeypatch.setenv("AH_LITELLM_MASTER_KEY", "test-key")  # Avoid validation error
-    monkeypatch.setenv("AH_DATABASE_URL", "postgresql+psycopg://localhost/test")
-    monkeypatch.setenv("AH_ALWAYS_ON_ENABLED", "true")
     # Production mode: do not pass runs/approvals/recovery - let create_app build them
     app = create_app()
     assert app.state.webhook_sources == {}

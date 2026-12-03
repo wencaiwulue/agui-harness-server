@@ -41,7 +41,6 @@ class Settings(BaseSettings):
     per_user_active_runs: int = 2
     default_workspace: str = "default"
     runner_image: str = "agui-harness-runner:local"
-    sandbox_image: str = "agui-harness-sandbox:local"
     k8s_namespace: str = "default"
     runtime_class_name: str = "gvisor"
     litellm_base_url: str = "http://litellm:4000"

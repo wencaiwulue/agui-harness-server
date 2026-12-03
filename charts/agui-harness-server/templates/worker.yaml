@@ -29,8 +29,8 @@ spec:
         {{- toYaml .Values.worker.affinity | nindent 8 }}
       containers:
         - name: worker
-          image: {{ include "agui-harness-server.image" .Values.images.harness | quote }}
-          imagePullPolicy: {{ .Values.images.harness.pullPolicy }}
+          image: {{ include "agui-harness-server.image" .Values.images.runner | quote }}
+          imagePullPolicy: {{ .Values.images.runner.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           command: ["python", "-m", "agui_harness.temporal.worker"]
@@ -47,8 +47,8 @@ spec:
                   key: {{ .Values.litellm.masterKeyKey }}
             - name: AH_LITELLM_BASE_URL
               value: {{ .Values.litellm.baseUrl | quote }}
-            - name: AH_SANDBOX_IMAGE
-              value: {{ include "agui-harness-server.image" .Values.images.sandbox | quote }}
+            - name: AH_RUNNER_IMAGE
+              value: {{ include "agui-harness-server.image" .Values.images.runner | quote }}
             - name: AH_PVC_PREFIX
               value: {{ .Values.workspaces.pvcPrefix | quote }}
             - name: AH_RUNTIME_CLASS_NAME

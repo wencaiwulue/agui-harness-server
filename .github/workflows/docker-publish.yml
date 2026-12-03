@@ -33,12 +33,9 @@ jobs:
           - component: control
             dockerfile: deploy/control-plane.Dockerfile
             image: ghcr.io/wencaiwulue/harness-server-control
-          - component: harness
-            dockerfile: deploy/harness.Dockerfile
-            image: ghcr.io/wencaiwulue/harness-server-harness
-          - component: sandbox
-            dockerfile: deploy/sandbox.Dockerfile
-            image: ghcr.io/wencaiwulue/harness-server-sandbox
+          - component: runner
+            dockerfile: deploy/runner.Dockerfile
+            image: ghcr.io/wencaiwulue/harness-server-runner
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -148,18 +145,11 @@ jobs:
           grep -q 'linux/amd64' /tmp/image-manifest.txt
           grep -q 'linux/arm64' /tmp/image-manifest.txt
           docker pull --platform linux/amd64 "$image"
-          case "${{ matrix.component }}" in
-            control)
-              docker run --rm --platform linux/amd64 --entrypoint python "$image" \
-                -c 'import agui_harness.api.app'
-              ;;
-            harness)
-              docker run --rm --platform linux/amd64 --entrypoint python "$image" \
-                -c 'import agui_harness.temporal.worker'
-              ;;
-            sandbox)
-              docker run --rm --platform linux/amd64 --entrypoint python "$image" \
-                -c 'import agui_harness.sandbox.app'
-              ;;
-            *) exit 1 ;;
-          esac
+          if [[ "${{ matrix.component }}" == "control" ]]; then
+            docker run --rm --platform linux/amd64 --entrypoint python "$image" \
+              -c 'import agui_harness.api.app; import agui_harness.runner.app'
+          else
+            docker run --rm --platform linux/amd64 --entrypoint python "$image" \
+              -c 'import agui_harness.runner.app'
+            docker run --rm --platform linux/amd64 --entrypoint codex "$image" --version
+          fi

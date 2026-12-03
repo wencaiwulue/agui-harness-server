@@ -67,8 +67,6 @@ class SessionSpec:
     model: str | None
     lease: CredentialLease | None
     native_session_ref: str | None = None
-    generation: str = "1"
-    execution_token: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,10 +100,6 @@ class EngineEvent:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
-# Public alias for the native Harness contract; the existing event shape is shared.
-HarnessEvent = EngineEvent
-
-
 @dataclass(frozen=True)
 class StoredEvent:
     seq: int
@@ -132,10 +126,6 @@ class Run:
     request_hash: str
     error_code: str | None = None
     started_at: datetime | None = None
-    generation: int = 1
-    execution_token: str | None = None
-    native_session_ref: str | None = None
-    kind: RunKind = RunKind.PROMPT
 
 
 @dataclass(frozen=True)
@@ -150,88 +140,3 @@ class InterruptRecord:
     status: InterruptStatus
     expires_at: datetime
     resolution_run_id: str | None = None
-
-
-class TurnKind(str, Enum):
-    PROMPT = "prompt"
-    CONTINUE = "continue"
-
-
-CONTINUATION_PROMPT = "Continue from the committed session state and committed tool results."
-
-
-@dataclass(frozen=True)
-class TurnCommand:
-    session_id: str
-    turn_id: str
-    kind: TurnKind
-    prompt: str = ""
-    native_session_ref: str | None = None
-    generation: int = 0
-    execution_token: str = ""
-
-
-@dataclass(frozen=True)
-class HarnessContext:
-    tenant_id: str
-    session_id: str
-    engine: Engine
-    model: str | None
-    workspace_path: str
-    home_path: str
-    pvc_name: str
-    native_session_ref: str | None
-    generation: int
-    execution_token: str
-
-
-@dataclass(frozen=True)
-class ToolCall:
-    id: str
-    session_id: str
-    turn_id: str
-    name: str
-    input: dict[str, Any]
-    idempotency_key: str
-    mutating: bool
-
-
-@dataclass(frozen=True)
-class ToolResult:
-    content: dict[str, Any]
-    is_error: bool = False
-
-
-@dataclass(frozen=True)
-class ToolCallRecord:
-    call: ToolCall
-    status: str
-    result: ToolResult | None
-    generation: int
-    execution_token: str
-
-
-@dataclass(frozen=True)
-class RecoveryBoundary:
-    run_id: str
-    generation: int
-    execution_token: str | None
-    native_session_ref: str | None
-
-
-@dataclass(frozen=True)
-class WorkspaceLease:
-    user_id: str
-    workspace_id: str
-    pvc_name: str
-    generation: int
-    execution_token: str
-    workspace_path: str = "/workspaces/default"
-
-
-@dataclass(frozen=True)
-class SandboxHandle:
-    id: str
-    endpoint: str
-    token: str
-    workspace_lease: WorkspaceLease

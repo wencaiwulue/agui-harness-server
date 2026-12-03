@@ -7,7 +7,7 @@ Installs the FastAPI control plane, gVisor Runner RBAC/security resources, and o
 - Kubernetes with Helm 3.
 - `runsc` installed on worker nodes. The default RuntimeClass is `gvisor`; set `runtimeClass.*` if your installation differs.
 - A namespace-reachable LiteLLM service (default `http://litellm:4000`) with pods matching `litellm.podLabels`. Real upstream credentials belong only in LiteLLM.
-- CloudNativePG operator and its `postgresql.cnpg.io/v1` CRD installed before this Chart. PostgreSQL and Temporal are required; there is no SQLite execution path.
+- For `values-ha.yaml`: CloudNativePG operator and its `postgresql.cnpg.io/v1` CRD installed before this Chart.
 - Application images default to public GHCR repositories for `linux/amd64` and `linux/arm64`; every image remains independently overridable for private registries and local testing.
 
 The Chart never creates mock upstream services and never stores plaintext upstream keys.
@@ -23,11 +23,10 @@ helm lint charts/agui-harness-server
 
 ## Published application images
 
-- Control plane: `ghcr.io/wencaiwulue/harness-server-control`
-- Native Claude Harness Worker: `ghcr.io/wencaiwulue/harness-server-harness`
-- Credential-free Sandbox: `ghcr.io/wencaiwulue/harness-server-sandbox`
+- Control plane and Temporal Worker: `ghcr.io/wencaiwulue/harness-server-control`
+- Runner: `ghcr.io/wencaiwulue/harness-server-runner`
 
-Stable releases publish both version forms and `latest`; prereleases do not move `latest`. The Chart pins `0.1.0` rather than `latest`. Helm E2E overrides these defaults to local kind images.
+Stable releases publish both version forms and `latest`; prereleases do not move `latest`. The Chart pins `0.0.2` rather than `latest`. Helm E2E overrides these defaults to local kind images.
 
 After the publishing workflow is merged, a maintainer can backfill the first release:
 
@@ -72,7 +71,7 @@ Then set `webhookSources.existingSecret=agui-webhook-sources`.
 
 ## Install
 
-Single-replica native mode (PostgreSQL + Temporal required):
+Single-replica SQLite mode (`AH_ALWAYS_ON_ENABLED=false`):
 
 ```bash
 kubectl create namespace agui
@@ -162,9 +161,8 @@ Re-running `helm upgrade` is supported. Database and namespace bootstrap jobs ar
 
 | Value | Default | Purpose |
 |---|---|---|
-| `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.1.0` | API image and registry |
-| `images.harness.*` | `ghcr.io/wencaiwulue/harness-server-harness:0.1.0` | Native Claude Harness Worker image |
-| `images.sandbox.*` | `ghcr.io/wencaiwulue/harness-server-sandbox:0.1.0` | Credential-free Sandbox image |
+| `images.control.*` | `ghcr.io/wencaiwulue/harness-server-control:0.0.2` | API image and registry |
+| `images.runner.*` | `ghcr.io/wencaiwulue/harness-server-runner:0.0.2` | Worker and ephemeral Runner image |
 | `control.replicaCount` | `1` | API replicas |
 | `worker.enabled` | `false` | Temporal Session Worker |
 | `alwaysOn.enabled` | `false` | Temporal-backed execution |

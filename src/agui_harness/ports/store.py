@@ -11,7 +11,6 @@ from agui_harness.domain import (
     ExecutionSessionStatus,
     InterruptRecord,
     InterruptStatus,
-    RecoveryBoundary,
     Run,
     RunKind,
     RunStatus,
@@ -44,34 +43,6 @@ class StateStore(ABC):
         self, run_id: str, thread_id: str, kind: RunKind, request_hash: str
     ) -> Run:
         """Create a new run. Raises HarnessError(409) if run_id exists with different hash."""
-
-    @abstractmethod
-    async def begin_turn(self, run_id: str, thread_id: str, kind: RunKind, request_hash: str) -> Run:
-        """Create or load a durable turn."""
-
-    @abstractmethod
-    async def allocate_execution_token(self, run_id: str) -> str:
-        """Allocate a fencing token for one Activity attempt."""
-
-    @abstractmethod
-    async def read_recovery_boundary(self, thread_id: str) -> RecoveryBoundary:
-        """Read the latest durable execution checkpoint."""
-
-    @abstractmethod
-    async def request_approval(
-        self,
-        run_id: str,
-        native_session_ref: str,
-        tool_call_id: str,
-        tool_name: str,
-        tool_input: dict[str, Any],
-        mutating: bool,
-        interrupt_id: str,
-        execution_token: str,
-        public_events: list[dict[str, Any]],
-        ttl_seconds: int = 900,
-    ) -> None:
-        """Atomically checkpoint the Harness, ToolCall, approval, and public events."""
 
     @abstractmethod
     async def get_run(self, run_id: str) -> Run | None:

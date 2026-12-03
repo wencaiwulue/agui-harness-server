@@ -237,9 +237,8 @@ async def main(
     # Build core services
     runs, approvals, _ = build_services(settings)
 
-    # Migrate public state and native Claude transcript tables.
+    # Migrate the store
     await runs.store.migrate()
-    await runs.execution.migrate()
 
     # Create inbox store
     inbox = InboxStore(runs.store)

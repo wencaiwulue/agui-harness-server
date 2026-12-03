@@ -207,14 +207,9 @@ async def execute_turn(event: dict) -> str:
                             pass
                     return existing_run.status.value
                 elif existing_run.status in (RunStatus.QUEUED, RunStatus.RUNNING):
-                    # A replacement Activity must recover from the durable boundary first.
-                    recover = getattr(services.runs, "recover_active_turn", None)
-                    if recover is None:
-                        await services.runs.handle_orphan_run(run_id, user_id)
-                        orphan_marked = True
-                    else:
-                        recovered = await recover(run_id, user_id)
-                        orphan_marked = recovered.status == RunStatus.FAILED
+                    # Orphan active run - mark as EXECUTION_UNKNOWN
+                    await services.runs.handle_orphan_run(run_id, user_id)
+                    orphan_marked = True
 
         # If we just marked an orphan as EXECUTION_UNKNOWN, return that
         if orphan_marked:
