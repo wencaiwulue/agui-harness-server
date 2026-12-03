@@ -79,6 +79,7 @@ def _run_from_row(row: RunRow) -> Run:
         generation=row.generation,
         execution_token=row.execution_token,
         native_session_ref=row.native_session_ref,
+        kind=row.kind,
     )
 
 
@@ -212,10 +213,37 @@ class SQLiteStore(StateStore):
                 request_hash=request_hash,
             )
             session.add(row)
+            await session.flush()
+            await session.refresh(row)
             return _run_from_row(row)
 
     async def begin_turn(self, run_id: str, thread_id: str, kind: RunKind, request_hash: str) -> Run:
-        return await self.create_run(run_id, thread_id, kind, request_hash)
+        await self._verify_fencing()
+        async with AsyncSession(self.engine) as session, session.begin():
+            existing = await session.get(RunRow, run_id)
+            if existing is not None:
+                if existing.request_hash != request_hash:
+                    raise HarnessError("RUN_ID_CONFLICT", "Run ID already exists", 409)
+                return _run_from_row(existing)
+            previous = await session.scalar(
+                select(RunRow)
+                .where(RunRow.thread_id == thread_id)
+                .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                .limit(1)
+            )
+            row = RunRow(
+                id=run_id,
+                thread_id=thread_id,
+                kind=kind,
+                status=RunStatus.QUEUED,
+                request_hash=request_hash,
+                generation=(previous.generation + 1) if previous is not None else 1,
+                native_session_ref=previous.native_session_ref if previous is not None else None,
+            )
+            session.add(row)
+            await session.flush()
+            await session.refresh(row)
+            return _run_from_row(row)
 
     async def allocate_execution_token(self, run_id: str) -> str:
         token = uuid.uuid4().hex
@@ -345,6 +373,7 @@ class SQLiteStore(StateStore):
         interrupt_id: str,
         execution_token: str,
         public_events: list[dict[str, Any]],
+        ttl_seconds: int = 900,
     ) -> None:
         async with AsyncSession(self.engine) as session, session.begin():
             run = await session.get(RunRow, run_id)
@@ -352,8 +381,15 @@ class SQLiteStore(StateStore):
                 raise HarnessError("NOT_FOUND", "Run not found", 404)
             if run.execution_token != execution_token:
                 raise HarnessError("FENCED", "stale execution", 409)
-            if await session.get(InterruptRow, interrupt_id) is not None:
-                return
+            existing_interrupt = await session.get(InterruptRow, interrupt_id)
+            if existing_interrupt is not None:
+                if existing_interrupt.origin_run_id == run.id:
+                    return
+                raise HarnessError(
+                    "INTERRUPT_CONFLICT",
+                    "Interrupt ID already belongs to another Run",
+                    409,
+                )
             run.native_session_ref = native_session_ref
             run.status = RunStatus.INTERRUPTED
             run.error_code = None
@@ -377,7 +413,7 @@ class SQLiteStore(StateStore):
                 engine_ref=tool_call_id,
                 request_json={"tool_name": tool_name, "input": tool_input},
                 status=InterruptStatus.OPEN,
-                expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=900),
+                expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=ttl_seconds),
             ))
             for event in public_events:
                 next_seq = await session.scalar(
@@ -429,7 +465,11 @@ class SQLiteStore(StateStore):
             by_id = {item.id: item for item in open_items}
             for decision in decisions:
                 row = by_id[decision.interrupt_id]
-                row.status = InterruptStatus.RESOLVED
+                row.status = (
+                    InterruptStatus.CANCELLED
+                    if decision.status == "cancelled"
+                    else InterruptStatus.RESOLVED
+                )
                 row.response_json = {"approved": decision.approved, "message": decision.message}
                 row.resolution_run_id = run_id
             session.add(RunRow(
@@ -641,6 +681,12 @@ class SQLiteStore(StateStore):
     ) -> None:
         await self._verify_fencing()
         async with AsyncSession(self.engine) as session, session.begin():
+            existing = await session.get(CredentialLeaseRow, lease_id)
+            if existing is not None:
+                existing.revoked = 0
+                existing.expires_at = expires_at
+                existing.endpoint = endpoint
+                return
             row = CredentialLeaseRow(
                 id=lease_id,
                 provider_ref=provider_ref,

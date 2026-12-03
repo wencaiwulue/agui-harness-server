@@ -1,7 +1,7 @@
 import pytest
 from claude_agent_sdk.types import ResultMessage
 
-from agui_harness.domain import TurnCommand, TurnKind
+from agui_harness.domain import CONTINUATION_PROMPT, TurnCommand, TurnKind
 from agui_harness.harness.factory import ClaudeHarnessFactory
 from agui_harness.harness.native_claude import NativeClaudeDriver
 
@@ -64,7 +64,7 @@ async def test_claude_continue_uses_checkpoint_without_duplicate_prompt(session_
     )
     events = [event async for event in driver.run(command)]
     assert driver.options().resume == "native-1"
-    assert client.queries == []
+    assert client.queries == [CONTINUATION_PROMPT]
     assert events[-1].kind == "completed"
 
 

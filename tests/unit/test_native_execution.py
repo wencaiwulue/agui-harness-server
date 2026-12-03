@@ -76,6 +76,9 @@ class FakeDriver:
         yield EngineEvent("session_ref", {"reference": str(uuid.uuid4())})
         yield EngineEvent("completed")
 
+    async def run(self, command):
+        yield EngineEvent("completed")
+
     async def resolve_approval(self, run_id, decisions):
         yield EngineEvent("completed")
 
@@ -172,6 +175,7 @@ async def test_native_backend_defers_pod_and_replays_same_live_driver(session_sp
     provider = FakeProvider()
     backend = NativeExecutionBackend("postgresql+psycopg://test", provider, driver_factory=FakeDriver)
     session = await backend.ensure_session(session_spec)
+    session = replace(session, native_session_ref="native-1")
     assert provider.ensure_calls == 0
     command = type("Command", (), {"prompt": "hello"})()
 
@@ -189,7 +193,7 @@ async def test_native_backend_defers_pod_and_replays_same_live_driver(session_sp
 
 
 @pytest.mark.asyncio
-async def test_resume_after_driver_loss_is_execution_unknown_not_replayed(session_spec):
+async def test_resume_without_durable_checkpoint_is_execution_unknown(session_spec):
     provider = FakeProvider()
     backend = NativeExecutionBackend("postgresql+psycopg://test", provider, driver_factory=FakeDriver)
     session = await backend.ensure_session(session_spec)

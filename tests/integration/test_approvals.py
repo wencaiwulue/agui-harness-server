@@ -53,7 +53,7 @@ async def test_approval_resumes_in_new_run_without_replaying_tool(approval_servi
     assert sum(event.type == "TOOL_CALL_START" for event in resumed) == 0
     assert sum(event.type == "TOOL_CALL_RESULT" for event in resumed) == 1
     assert resumed[-1].type == "RUN_FINISHED"
-    assert fake_execution.resume_run_ids == [first.id]
+    assert fake_execution.resume_run_ids == [second.id]
 
 
 @pytest.mark.asyncio
@@ -455,7 +455,7 @@ async def test_repeated_interrupt_on_resume(approval_service, run_service, store
         if len(fake_execution.resume_run_ids) >= 2:
             break
         await asyncio.sleep(0.01)
-    assert fake_execution.resume_run_ids == [first.id, first.id]
+    assert fake_execution.resume_run_ids == [second.id, "resume-run-2"]
 
 
 @pytest.mark.asyncio
