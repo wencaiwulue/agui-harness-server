@@ -65,6 +65,14 @@ def test_matrix_permissions_assets_and_multiarch_build():
     assert build["with"]["cache-to"] == "type=gha,mode=max,scope=${{ matrix.component }}"
 
 
+def test_asset_preparation_installs_requests_dependency():
+    workflow = load_workflow()
+    assets = get_step(workflow, "Prepare offline build assets")["run"]
+    script = (ROOT / "scripts" / "prepare-build-assets.py").read_text()
+    assert "import requests" in script
+    assert "python -m pip install requests==2.34.2" in assets
+
+
 def test_release_tags_oci_revision_and_post_push_smoke():
     workflow = load_workflow()
     metadata = get_step(workflow, "Generate image metadata")["with"]
